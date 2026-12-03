@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 
 from flow3d.contracts import PhysicsContractError
+from flow3d.physics.cylinder_wall import cylinder_wall_flux
 from flow3d.physics.operators import centered_difference_3d
 
 
@@ -48,6 +49,7 @@ class BoundaryDiagnostics:
     roi_x_min_mean_u_m_s: float | None
     roi_x_max_mean_u_m_s: float | None
     roi_face_reference_errors: dict[str, dict] | None
+    cylinder_wall_flux: dict[str, Any] | None = None
 
     @property
     def roi_net_outward_flux_m3_s(self) -> float:
@@ -66,6 +68,7 @@ class BoundaryDiagnostics:
             "roi_face_reference_errors": self.roi_face_reference_errors,
             "roi_face_flux_m3_s": self.roi_face_flux_m3_s.copy(),
             "roi_net_outward_flux_m3_s": self.roi_net_outward_flux_m3_s,
+            "cylinder_wall_flux": self.cylinder_wall_flux,
         }
 
 
@@ -76,9 +79,12 @@ def evaluate_cylinder_boundary_conditions(
     spacing_zyx: tuple[float, float, float] = (0.01875, 0.01875, 0.01875),
     *,
     reference_4ch: np.ndarray | None = None,
+    cylinder_diameter_m: float | None = None,
 ) -> BoundaryDiagnostics:
-    """Report six sampled ROI fluxes; optional SI CFD reference must use the identical grid and mask.
+    """Report ROI transport and an estimate of lateral cylinder-wall flux on the sampled span.
 
+    The wall estimate uses the trajectory diameter and the fluid-side SI field.
+    The optional CFD reference must use the identical grid, geometry and target time.
     Velocity-vector RMSE is sqrt(mean(du**2 + dv**2 + dw**2)) over the fluid cells on each face.
     A face fully occupied by solid has zero flux and undefined reference errors (None).
     """
@@ -171,4 +177,5 @@ def evaluate_cylinder_boundary_conditions(
         roi_x_min_mean_u_m_s=x_means["min"],
         roi_x_max_mean_u_m_s=x_means["max"],
         roi_face_reference_errors=errors,
+        cylinder_wall_flux=cylinder_wall_flux(f, m, sdf, spacing_zyx, cylinder_diameter_m, reference_4ch=reference),
     )

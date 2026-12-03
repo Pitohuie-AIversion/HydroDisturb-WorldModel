@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Literal, Mapping, Sequence
 
-from flow3d.contracts import CYLINDER3D_STATE_SPEC, PhysicsContractError
+from flow3d.contracts import CYLINDER3D_STATE_SPEC, PhysicsContractError, resolve_grid_spacings
 from flow3d.models.dc_ae3d import DCAE3DDecoder, DCAE3DEncoder, LatentNorm3D
 from flow3d.models.probe import LatentPhysicsProbe
 from flow3d.models.spatial_transformer import SpatialTransformer3D
@@ -42,15 +42,19 @@ def torch_available() -> bool:
     return torch is not None
 
 
+_DEFAULT_SPACING_OVER_D = resolve_grid_spacings({})[0]
+
+
 def _trainer_shard_output(output: Mapping[str, Any], phase: Literal["train", "validation"]) -> dict[str, Any]:
     """Select references before gathering, keeping the original tensors and autograd graph."""
+    probe = {"probe": output["probe"]} if output.get("probe") is not None else {}
     if phase == "validation":
-        return {"norm_fields": output["norm_fields"], "phys_fields": output["phys_fields"]}
+        return {"norm_fields": output["norm_fields"], "phys_fields": output["phys_fields"], **probe}
     if phase != "train":
         raise ValueError(f"unknown trainer phase {phase!r}")
     aux = output["head_aux"]
     losses = ("div_loss", "coulomb_gauge_loss", "harmonic_laplacian_loss")
-    return {"norm_fields": output["norm_fields"], "head_aux": {key: aux[key] for key in losses if key in aux}}
+    return {"norm_fields": output["norm_fields"], "head_aux": {key: aux[key] for key in losses if key in aux}, **probe}
 
 
 def _require_torch() -> None:
@@ -479,7 +483,7 @@ else:
             self,
             feat: torch.Tensor,
             fluid_mask: torch.Tensor | None = None,
-            spacing_zyx: Sequence[float] = CYLINDER3D_STATE_SPEC.default_spacing_m,
+            spacing_zyx: Sequence[float] = _DEFAULT_SPACING_OVER_D,
         ) -> dict[str, Any]:
             flat, is_6d, lead = _flatten_feat(feat)
             raw = self.proj(flat)
@@ -550,7 +554,7 @@ else:
             self,
             feat: torch.Tensor,
             fluid_mask: torch.Tensor | None = None,
-            spacing_zyx: Sequence[float] = CYLINDER3D_STATE_SPEC.default_spacing_m,
+            spacing_zyx: Sequence[float] = _DEFAULT_SPACING_OVER_D,
         ) -> dict[str, Any]:
             flat, is_6d, lead = _flatten_feat(feat)
             a_star = self.a_proj(flat)
@@ -742,8 +746,9 @@ else:
             head: DirectFieldHead3D | VectorPotentialCurlHead3D,
             readout: PhysicalReadout3D,
             probe: LatentPhysicsProbe | None = None,
-            default_spacing_zyx: Sequence[float] = CYLINDER3D_STATE_SPEC.default_spacing_m,
+            default_spacing_zyx: Sequence[float] = _DEFAULT_SPACING_OVER_D,
             hard_mask_output: bool | None = None,
+            default_diameter_m: float = CYLINDER3D_STATE_SPEC.cylinder_diameter_m,
         ) -> None:
             super().__init__()
             self.encoder = encoder
@@ -753,7 +758,10 @@ else:
             self.head = head
             self.readout = readout
             self.probe = probe
-            self.default_spacing_zyx = tuple(float(v) for v in default_spacing_zyx)
+            self.default_diameter_m = float(default_diameter_m)
+            self.default_spacing_zyx, _ = resolve_grid_spacings(
+                {"spacing_zyx": default_spacing_zyx, "cylinder_diameter_m": self.default_diameter_m}
+            )
             self.hard_mask_output = (
                 bool(readout.hard_mask_output) if hard_mask_output is None else bool(hard_mask_output)
             )
@@ -787,10 +795,7 @@ else:
                     f"Stage 1 decoder requires geometry_channels == 2, got {dec_cfg.get('geometry_channels')!r}"
                 )
 
-            spacing_zyx = tuple(
-                float(v)
-                for v in grid.get("spacing_zyx", grid.get("spacing_zyx_m", CYLINDER3D_STATE_SPEC.default_spacing_m))
-            )
+            spacing_zyx, _ = resolve_grid_spacings(grid)
             base_channels = int(enc_cfg.get("base_channels", 32))
             channel_mults = tuple(int(v) for v in enc_cfg.get("channel_mults", (1, 2, 4, 8)))
             latent_channels = int(enc_cfg.get("latent_channels", 256))
@@ -889,6 +894,7 @@ else:
                 readout=readout,
                 probe=probe,
                 default_spacing_zyx=spacing_zyx,
+                default_diameter_m=grid.get("cylinder_diameter_m", CYLINDER3D_STATE_SPEC.cylinder_diameter_m),
                 hard_mask_output=hard_mask_output,
             )
 
@@ -912,6 +918,7 @@ else:
             b: torch.Tensor | None = None,
             spacing_zyx: Sequence[float] | None = None,
         ) -> dict[str, Any]:
+            """Decode with dimensionless ZYX spacing h/D, defaulting to the configured grid."""
             spacing = self.default_spacing_zyx if spacing_zyx is None else spacing_zyx
             is_6d = z_clean.ndim == 6
             dec_feat_flat = self.decoder(z_clean, geometry)

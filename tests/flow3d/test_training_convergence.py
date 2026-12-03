@@ -55,6 +55,26 @@ def make_batch(values):
     return {"norm_field": fields, "phys_field": fields.clone(), "geometry": geometry}
 
 
+def test_first_shell_loss_counts_live_neighbors_and_only_velocity(tmp_path):
+    batch = make_batch([0, 0])
+    # A second all-fluid sample contributes no wall cells.
+    batch["geometry"][1, 0].fill_(1)
+    fields = batch["norm_field"]
+    fields[0, :2, 3, 3, 4] = torch.tensor([3., 4.])
+    fields[0, 3, 3, 3, 4] = 8.0     # shell pressure
+    fields[0, 0, 3, 3, 3] = 100.0   # solid
+    fields[0, 1, 1, 1, 1] = 50.0    # other fluid
+    fields[1, 1] = 12.0
+    results = []
+    for weight in (0.0, 1.0):
+        config = {"runtime": {"cpu_threads": torch.get_num_threads()}, "loss": {"first_shell_velocity_weight": weight}}
+        trainer = Flow3DStage1Trainer(ConstantField(), config=config, device="cpu", num_gpus=0, amp=False, save_dir=tmp_path)
+        results.append(trainer.train_step(batch))
+    control, wall = results
+    assert wall.loss_aux == pytest.approx(25 / 6)
+    assert wall.total_loss - control.total_loss == pytest.approx(25 / 6, abs=1e-5)
+
+
 def test_validation_uses_all_fluid_cells_and_physical_first_layer(tmp_path):
     trainer = make_trainer(tmp_path)
     batch = make_batch([1, 2, 6])

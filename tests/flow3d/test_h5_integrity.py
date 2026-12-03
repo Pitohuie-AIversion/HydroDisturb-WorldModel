@@ -352,6 +352,24 @@ def test_preflight_certifies_matched_schedules_without_split_leakage(trajectory)
         group_split_by_provenance([*control.provenance, *pulse.provenance])
 
 
+def test_declared_direction_survives_intake_and_separates_equal_amplitude_branches(trajectory):
+    path, _ = trajectory
+    branch, rows = _branch_pair(path)
+    for row, direction in zip(rows, ([1., 0., 0.], [0., 1., 0.]), strict=True):
+        row["intervention"].update(action_direction_xyz=direction, action_frequency_hz=1.,
+                                   values=list(rows[1]["intervention"]["values"]))
+    _write_json(path.parent / "manifest.json", {"trajectories": rows})
+    report = inspect_world_model_dataset_manifest(path.parent)["intervention_pairs"]
+    assert report["available_pair_count"] == 1
+    pulse, _ = load_world_model_h5_trajectory(branch)
+    declared = pulse.conditions[0].to_dict()["extra_metadata"]
+    assert declared["action_direction_xyz"] == [0., 1., 0.] and declared["action_frequency_hz"] == 1.
+    for row in rows:
+        row["intervention"]["values"][0] = 1.
+    _write_json(path.parent / "manifest.json", {"trajectories": rows})
+    assert inspect_world_model_dataset_manifest(path.parent)["intervention_pairs"]["available_pair_count"] == 0
+
+
 @pytest.mark.parametrize(
     "mismatch",
     [

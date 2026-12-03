@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from flow3d.contracts import FORBIDDEN_FUTURE_CONDITION_KEYS, Flow3DConditions, condition_cadence
+from flow3d.contracts import FORBIDDEN_FUTURE_CONDITION_KEYS, Flow3DConditions, action_descriptors, condition_cadence
 
 
 SLOTS = ("text", "physics", "step", "action", "regime")
@@ -19,7 +19,7 @@ _TEXT = re.compile(r"(?:3d\s+)?cylinder\s+wake(?:\s+re\s*=\s*([-+\d.eE]+))?", re
 
 
 def _available(row, key, default=True):
-    return row["known_mask"].get(key, default) is True and row["valid_mask"].get(key, default) is True
+    return row.get("known_mask", {}).get(key, default) is True and row.get("valid_mask", {}).get(key, default) is True
 
 
 def _numeric(row, key, transform=float):
@@ -38,8 +38,8 @@ def _symbol(label):
     return [byte / 127.5 - 1.0 for byte in hashlib.sha256(label.strip().encode()).digest()[:8]]
 
 
-def _action(row, origin, target):
-    missing = [0.0] * 18
+def _action(row, origin, target, structured_actions):
+    missing = [0.0] * (25 if structured_actions else 18)
     if not _available(row, "action_schedule", default=False):
         return missing
     metadata = row["extra_metadata"]
@@ -60,10 +60,17 @@ def _action(row, origin, target):
     tol = 2 * np.finfo(np.float32).eps * max(abs(target), 1.0)
     if abs(times[i] - target) > tol:
         return missing
-    return [1.0, float(values[i]), *_symbol(metadata["action_channel"]), *_symbol(metadata["action_unit"])]
+    features = [1.0, float(values[i]), *_symbol(metadata["action_channel"]), *_symbol(metadata["action_unit"])]
+    if structured_actions:
+        declared = action_descriptors(metadata)
+        direction = declared.get("action_direction_xyz")
+        frequency = declared.get("action_frequency_hz")
+        features.extend([float(direction is not None), *(direction or [0., 0., 0.]),
+                         float(frequency is not None), frequency or 0., float(times[i]) - origin])
+    return features
 
 
-def _exogenous(row, origin, target):
+def _exogenous(row, origin, target, structured_actions):
     if isinstance(row, Flow3DConditions):
         row = row.to_dict()
     if not isinstance(row, Mapping) or not math.isfinite(origin) or not math.isfinite(target) or target < origin:
@@ -90,7 +97,7 @@ def _exogenous(row, origin, target):
     for key in ("dt_phys_s", "dt_ctu"):
         cadence = condition_cadence(row, key)
         step.extend([float(cadence is not None), cadence or 0.0])
-    return text, physics, step, _action(row, origin, target)
+    return text, physics, step, _action(row, origin, target, structured_actions)
 
 
 class ConditionEncoder(nn.Module):
@@ -100,11 +107,19 @@ class ConditionEncoder(nn.Module):
     forecast issue time, even on later rollout steps. Regime uses only the passed history.
     """
 
-    def __init__(self, dim: int = 256):
+    def __init__(self, dim: int = 256, *, candidate_conditions: bool = False, structured_actions: bool = False):
         super().__init__()
         if dim < 1:
             raise ValueError("condition embedding size must be positive")
-        self.projections = nn.ModuleList(nn.Linear(width, dim) for width in (3, 8, 4, 18, 16))
+        self.candidate_conditions = candidate_conditions
+        if structured_actions and not candidate_conditions:
+            raise ValueError("structured actions require candidate conditions")
+        self.structured_actions = structured_actions
+        if candidate_conditions:
+            from flow3d.models.clip_text import FrozenCLIPPrompts
+            self.clip_prompts = FrozenCLIPPrompts()
+        widths = (513, 28, 4, 25 if structured_actions else 18, 16) if candidate_conditions else (3, 8, 4, 18, 16)
+        self.projections = nn.ModuleList(nn.Linear(width, dim) for width in widths)
 
     def forward(self, conditions: Sequence[Mapping | Flow3DConditions], history_z: Tensor, history_b: Tensor,
                 *, origin_times_s: Sequence[float], target_times_s: Sequence[float]) -> Tensor:
@@ -114,10 +129,32 @@ class ConditionEncoder(nn.Module):
         if (not batch or history_b.shape != (batch, length, 6) or len(conditions) != batch
                 or len(origin_times_s) != batch or len(target_times_s) != batch):
             raise ValueError("condition batch dimensions must match the history")
-        rows = [_exogenous(row, float(origin), float(target))
+        rows = [_exogenous(row, float(origin), float(target), self.structured_actions)
                 for row, origin, target in zip(conditions, origin_times_s, target_times_s)]
         dtype = self.projections[0].weight.dtype
         external = [torch.tensor(slot, device=history_z.device, dtype=dtype) for slot in zip(*rows)]
+        if self.candidate_conditions:
+            records = [r.to_dict() if isinstance(r, Flow3DConditions) else r for r in conditions]
+            # Old caches store an inference-known cylinder/Re template without text flags.
+            # Free-form descriptions require an explicit known/valid declaration.
+            prompts = []
+            for record in records:
+                prompt = record.get("text_prompt", "")
+                if not isinstance(prompt, str):
+                    raise ValueError("CLIP text conditions must be strings")
+                template = _TEXT.fullmatch(prompt.strip()) is not None
+                prompts.append(prompt if _available(record, "text_prompt", template) else "")
+            external[0] = self.clip_prompts(prompts, history_z.device, dtype)
+            extensions = []
+            for r in records:
+                extra = _numeric(r, "density_kg_m3", math.log10) if _available(r, "density_kg_m3", False) else [0., 0.]
+                for name in ("geometry_id", "boundary_condition_id"):
+                    if _available(r, name, False) and r.get(name):
+                        extra.extend([1., *_symbol(r[name])])
+                    else:
+                        extra.extend([0.] * 9)
+                extensions.append(extra)
+            external[1] = torch.cat((external[1], external[1].new_tensor(extensions)), dim=-1)
         axes = tuple(range(2, history_z.ndim))
         z_mean = history_z.mean(dim=axes, dtype=torch.float32)
         z_rms = torch.linalg.vector_norm(history_z, dim=axes, dtype=torch.float32) / math.sqrt(math.prod(history_z.shape[2:]))

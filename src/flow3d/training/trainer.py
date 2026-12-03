@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from flow3d.contracts import CYLINDER3D_STATE_SPEC
+from flow3d.contracts import CYLINDER3D_STATE_SPEC, resolve_grid_spacings
 from flow3d.models import (
     Flow3DStage1Autoencoder,
     configure_elastic_hardware,
@@ -23,6 +23,8 @@ from flow3d.models import (
 )
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.torch_operators import torch_div_h
+from flow3d.training.field_losses import stat_consistency_loss, vorticity_loss
+from flow3d.training.probe import physics_probe_losses
 from stage1.io.checkpoint import CheckpointManager, CheckpointStateError
 
 try:
@@ -53,6 +55,9 @@ class Flow3DTrainMetrics:
     learning_rate: float
     step_time_ms: float
     div_rms_fluid: float = 0.0
+    probe_enstrophy_loss: float | None = None
+    probe_log_spectrum_loss: float | None = None
+    field_losses: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -134,6 +139,14 @@ class Flow3DStage1Trainer:
 
         # 2. Model setup
         self.model = model.to(self.device)
+        grid = dict(self.config.get("grid", {}))
+        model_grid_only = {"spacing_zyx", "spacing_zyx_m", "cylinder_diameter_m"}.isdisjoint(grid)
+        if model_grid_only and hasattr(model, "default_spacing_zyx"):
+            grid["spacing_zyx"] = model.default_spacing_zyx
+        self.diameter_m = grid.setdefault(
+            "cylinder_diameter_m", getattr(model, "default_diameter_m", CYLINDER3D_STATE_SPEC.cylinder_diameter_m)
+        )
+        self.default_spacings = resolve_grid_spacings(grid)
 
         # 3. Precision (AMP)
         self.use_amp = bool(amp and self.device.type == "cuda")
@@ -151,6 +164,22 @@ class Flow3DStage1Trainer:
         self.w_div = float(loss_cfg.get("divergence_weight", 0.0))
         self.w_coulomb = float(loss_cfg.get("coulomb_gauge_weight", 0.01))
         self.w_harm = float(loss_cfg.get("harmonic_laplacian_weight", 0.01))
+        self.w_shell = float(loss_cfg.get("first_shell_velocity_weight", 0.0))
+        self.field_weights = {name: float(loss_cfg.get(name + "_weight", 0.)) for name in ("vorticity", "stat_consistency")}
+        if any(not math.isfinite(v) or v < 0 for v in self.field_weights.values()):
+            raise ValueError("vorticity and statistics loss weights must be finite and nonnegative")
+        self.scale_floors = tuple(float(self.config.get("normalizer", {}).get(key, 1e-6))
+                                  for key in ("scale_floor_uvw", "scale_floor_p"))
+        if not math.isfinite(self.w_shell) or self.w_shell < 0:
+            raise ValueError("first_shell_velocity_weight must be finite and nonnegative")
+        probe_cfg = self.config.get("probe", {})
+        self.probe_enabled = bool(probe_cfg.get("enabled", False))
+        self.w_probe = float(probe_cfg.get("loss_weight", 0.01))
+        if self.probe_enabled:
+            if getattr(self.model, "probe", None) is None:
+                raise ValueError("probe.enabled requires a Stage 1 model built with LatentPhysicsProbe")
+            if not math.isfinite(self.w_probe) or self.w_probe <= 0:
+                raise ValueError("probe.loss_weight must be positive and finite when enabled")
 
         # 5. Optimizer & Scheduler
         train_cfg = self.config.get("training", {})
@@ -218,6 +247,7 @@ class Flow3DStage1Trainer:
         """Forward through single model or elastic multi-GPU."""
         bsz = int(norm_field.shape[0])
         model = self.model if model is None else model
+        probe_options = {"run_probe": True} if self.probe_enabled else {}
         if self.num_active_gpus >= 2 and bsz >= 2:
             gather_options = {}
             if self.gather_trainer_outputs_only:
@@ -229,6 +259,7 @@ class Flow3DStage1Trainer:
                 spacing_zyx=spacing_star,
                 num_gpus=self.num_active_gpus,
                 device_ids=self.device_ids,
+                **probe_options,
                 **gather_options,
             )
         return model(
@@ -236,7 +267,28 @@ class Flow3DStage1Trainer:
             geometry,
             b=b_stats,
             spacing_zyx=spacing_star,
+            **probe_options,
         )
+
+    def _field_losses(self, predicted, observed, fluid, b, spacing_star):
+        losses = {}
+        if self.field_weights["vorticity"]:
+            losses["vorticity"] = vorticity_loss(predicted, observed, fluid, spacing_star)
+        if self.field_weights["stat_consistency"]:
+            losses["stat_consistency"] = stat_consistency_loss(predicted, fluid, b, *self.scale_floors)
+        return losses
+
+    def _batch_spacings(self, batch):
+        """The trajectory grid takes precedence over the configured fallback."""
+        star, metres = batch.get("spacing_star"), batch.get("spacing_m")
+        if star is None and metres is None:
+            if "cylinder_diameter_m" not in batch:
+                return self.default_spacings
+            metres = self.default_spacings[1]
+        grid = {"spacing_zyx": star, "spacing_zyx_m": metres}
+        if "cylinder_diameter_m" in batch or star is None or metres is None:
+            grid["cylinder_diameter_m"] = batch.get("cylinder_diameter_m", self.diameter_m)
+        return resolve_grid_spacings(grid, infer_diameter=True)
 
     def train_step(self, batch: dict[str, Any]) -> Flow3DTrainMetrics:
         """Executes one training step with forward, loss computation, backward & optimization."""
@@ -247,11 +299,7 @@ class Flow3DStage1Trainer:
         norm_field = batch["norm_field"].to(self.device, non_blocking=True)
         geometry = batch["geometry"].to(self.device, non_blocking=True)
         b_stats = batch["b"].to(self.device, non_blocking=True) if "b" in batch else None
-        default_spacing_star = tuple(
-            float(v) / CYLINDER3D_STATE_SPEC.cylinder_diameter_m
-            for v in CYLINDER3D_STATE_SPEC.default_spacing_m
-        )
-        spacing_star = batch.get("spacing_star", default_spacing_star)
+        spacing_star, _ = self._batch_spacings(batch)
 
         amp_active = bool(self.use_amp and self.amp_torch_dtype is not None)
         amp_ctx = (
@@ -278,6 +326,17 @@ class Flow3DStage1Trainer:
             # 2. Auxiliary Head Losses
             head_aux = out.get("head_aux", {})
             loss_aux = torch.zeros((), dtype=loss_vel.dtype, device=loss_vel.device)
+            field_losses = self._field_losses(pred_norm, norm_field, fluid_mask, b_stats, spacing_star)
+            for name, loss in field_losses.items():
+                loss_aux = loss_aux + self.field_weights[name] * loss
+            if self.probe_enabled:
+                enstrophy, spectrum = physics_probe_losses(out["probe"], norm_field, fluid_mask, spacing_star)
+                loss_aux = loss_aux + self.w_probe * (enstrophy + spectrum)
+            if self.w_shell:
+                masks = batch["geometry"][:, 0].detach().cpu().numpy()
+                shell = torch.as_tensor(np.stack([first_fluid_shell_mask(m) for m in masks]), device=self.device)
+                shell_mse = (diff_vel_sq * shell[:, None]).sum() / shell.sum().clamp_min(1)
+                loss_aux = loss_aux + self.w_shell * shell_mse
 
             div_loss = head_aux.get("div_loss")
             if div_loss is not None and self.w_div > 0:
@@ -329,6 +388,9 @@ class Flow3DStage1Trainer:
             grad_norm=grad_norm,
             learning_rate=current_lr,
             step_time_ms=step_ms,
+            probe_enstrophy_loss=float(enstrophy.detach()) if self.probe_enabled else None,
+            probe_log_spectrum_loss=float(spectrum.detach()) if self.probe_enabled else None,
+            field_losses={name: float(loss.detach()) for name, loss in field_losses.items()},
         )
 
     def evaluate(self, val_loader: DataLoader) -> Flow3DEvalMetrics:
@@ -345,19 +407,28 @@ class Flow3DStage1Trainer:
         shell_sq = norm_sq.new_zeros(())
         div_sq = norm_sq.new_zeros(())
         solid_max = norm_sq.new_zeros(())
-        default_spacing = CYLINDER3D_STATE_SPEC.default_spacing_m
-        default_star = tuple(h / CYLINDER3D_STATE_SPEC.cylinder_diameter_m for h in default_spacing)
+        probe_sums = norm_sq.new_zeros(2)
+        probe_frames = 0
+        field_sums = {name: norm_sq.new_zeros(()) for name, weight in self.field_weights.items() if weight}
+        eval_frames = 0
         amp = self.use_amp and self.amp_torch_dtype is not None
         with torch.no_grad():
             for batch in val_loader:
                 norm_field = batch["norm_field"].to(self.device, non_blocking=True)
                 geometry = batch["geometry"].to(self.device, non_blocking=True)
                 b_stats = batch["b"].to(self.device, non_blocking=True) if "b" in batch else None
+                spacing_star, spacing_m = self._batch_spacings(batch)
                 with torch.amp.autocast("cuda", dtype=self.amp_torch_dtype, enabled=amp):
-                    out = self._forward_model(
-                        norm_field, geometry, b_stats, batch.get("spacing_star", default_star), eval_model
-                    )
+                    out = self._forward_model(norm_field, geometry, b_stats, spacing_star, eval_model)
                 fluid = geometry[:, :1] > 0.5
+                losses = self._field_losses(out["norm_fields"], norm_field, fluid, b_stats, spacing_star)
+                for name, loss in losses.items():
+                    field_sums[name] += loss.double() * len(norm_field)
+                eval_frames += len(norm_field)
+                if self.probe_enabled:
+                    losses = physics_probe_losses(out["probe"], norm_field, fluid, spacing_star)
+                    probe_sums += torch.stack(losses).double() * len(norm_field)
+                    probe_frames += len(norm_field)
                 count = fluid.sum()
                 fluid_count += count
                 dims = (0, 2, 3, 4)
@@ -371,8 +442,7 @@ class Flow3DStage1Trainer:
                 error_sq = (phys - target).square()
                 phys_sq += (error_sq * fluid).sum(dims, dtype=torch.float64)
                 phys_count += count
-                div = torch_div_h(phys[:, 0], phys[:, 1], phys[:, 2],
-                                  batch.get("spacing_m", default_spacing), mask=fluid[:, 0])
+                div = torch_div_h(phys[:, 0], phys[:, 1], phys[:, 2], spacing_m, mask=fluid[:, 0])
                 div_sq += (div.square() * fluid[:, 0]).sum(dtype=torch.float64)
                 solid_max = torch.maximum(solid_max, phys[:, :3].abs().masked_fill(fluid, 0).amax())
 
@@ -386,8 +456,18 @@ class Flow3DStage1Trainer:
         mse = (norm_sq / fluid_count).tolist()
         vel_loss, p_loss = sum(mse[:3]), mse[3]
         phys_mse = (phys_sq / phys_count.clamp_min(1)).tolist()
+        extra = {}
+        val_loss = self.w_recon * vel_loss + self.w_press * p_loss
+        if self.probe_enabled:
+            enstrophy_loss, spectrum_loss = (probe_sums / probe_frames).tolist()
+            extra = {"val_probe_enstrophy_loss": enstrophy_loss, "val_probe_log_spectrum_loss": spectrum_loss}
+            val_loss += self.w_probe * (enstrophy_loss + spectrum_loss)
+        for name, total in field_sums.items():
+            metric = float(total / eval_frames)
+            extra["val_" + name + "_loss"] = metric
+            val_loss += self.field_weights[name] * metric
         return Flow3DEvalMetrics(
-            val_loss=self.w_recon * vel_loss + self.w_press * p_loss,
+            val_loss=val_loss, extra=extra,
             val_loss_vel=vel_loss, val_loss_press=p_loss,
             rmse_u_ms=math.sqrt(phys_mse[0]), rmse_v_ms=math.sqrt(phys_mse[1]),
             rmse_w_ms=math.sqrt(phys_mse[2]), rmse_uvw_ms=math.sqrt(sum(phys_mse[:3])),
@@ -408,6 +488,10 @@ class Flow3DStage1Trainer:
             raise CheckpointStateError("checkpoint scheduler differs from requested schedule")
         if (payload.get("ema_state_dict") is not None) != (self.ema_model is not None):
             raise CheckpointStateError("checkpoint EMA mode differs from requested evaluation weights")
+        saved_probe = saved_cfg.get("probe", {})
+        if (saved_probe.get("enabled", False) != self.probe_enabled or
+                (self.probe_enabled and float(saved_probe.get("loss_weight", 0.01)) != self.w_probe)):
+            raise CheckpointStateError("checkpoint physics probe supervision differs from requested configuration")
         for key in ("head", "loss", "grid", "normalizer", "encoder", "decoder", "spatial_transformer", "latent_norm"):
             if saved_cfg.get(key) != self.config.get(key):
                 raise CheckpointStateError(f"checkpoint config differs for {key}")
@@ -543,6 +627,8 @@ class Flow3DStage1Trainer:
             ep_vel_sum = 0.0
             ep_p_sum = 0.0
             ep_aux_sum = 0.0
+            ep_enstrophy_sum = ep_spectrum_sum = 0.0
+            ep_field_sums = {name: 0. for name, weight in self.field_weights.items() if weight}
             ep_steps = 0
             t_epoch_start = time.perf_counter()
 
@@ -556,6 +642,11 @@ class Flow3DStage1Trainer:
                 ep_vel_sum += m.loss_vel
                 ep_p_sum += m.loss_press
                 ep_aux_sum += m.loss_aux
+                for name, value in m.field_losses.items():
+                    ep_field_sums[name] += value
+                if self.probe_enabled:
+                    ep_enstrophy_sum += m.probe_enstrophy_loss
+                    ep_spectrum_sum += m.probe_log_spectrum_loss
                 ep_steps += 1
 
             if ep_steps == 0:
@@ -579,6 +670,10 @@ class Flow3DStage1Trainer:
             }
 
             # Periodic Evaluation
+            ep_record.update({"train_" + name + "_loss": total / n_s for name, total in ep_field_sums.items()})
+            if self.probe_enabled:
+                ep_record.update(train_probe_enstrophy_loss=ep_enstrophy_sum / n_s,
+                                 train_probe_log_spectrum_loss=ep_spectrum_sum / n_s)
             if val_loader is not None and (ep % eval_interval == 0 or ep == epochs):
                 eval_m = self.evaluate(val_loader)
                 if not math.isfinite(eval_m.val_loss):
@@ -592,6 +687,7 @@ class Flow3DStage1Trainer:
                     "div_rms_phys": eval_m.div_rms_phys_s_inv,
                     "solid_max_speed": eval_m.solid_interior_max_abs,
                     "near_wall_vel_rmse_ms": eval_m.near_wall_vel_rmse_ms,
+                    **eval_m.extra,
                 })
                 is_best = bool(eval_m.val_loss < self.best_val_loss)
                 if is_best:

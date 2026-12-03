@@ -10,6 +10,28 @@ class PhysicsContractError(ValueError):
     """Raised when physical parameters, tensor layouts, or provenance violate G0 contracts."""
 
 
+ACTION_DESCRIPTOR_KEYS = ("action_direction_xyz", "action_frequency_hz")
+ACTION_METADATA_KEYS = ("exogenous", "action_channel", "action_unit", "action_known_at_time_s",
+                        "action_times_s", *ACTION_DESCRIPTOR_KEYS)
+
+
+def action_descriptors(metadata: Mapping[str, Any]) -> dict:
+    """Optional physical attributes of an explicitly published exogenous plan."""
+    result = {}
+    if "action_direction_xyz" in metadata:
+        vector = np.asarray(metadata["action_direction_xyz"])
+        if (vector.shape != (3,) or vector.dtype.kind not in "ifu" or not np.isfinite(vector).all()
+                or not np.isclose(np.linalg.norm(vector.astype(float)), 1., rtol=1e-5, atol=1e-6)):
+            raise PhysicsContractError("action_direction_xyz must be a finite XYZ unit vector")
+        result["action_direction_xyz"] = vector.astype(float).tolist()
+    if "action_frequency_hz" in metadata:
+        frequency = np.asarray(metadata["action_frequency_hz"])
+        if frequency.ndim or frequency.dtype.kind not in "ifu" or not np.isfinite(frequency) or frequency < 0:
+            raise PhysicsContractError("action_frequency_hz must be finite and nonnegative")
+        result["action_frequency_hz"] = float(frequency)
+    return result
+
+
 def condition_cadence(row: Mapping[str, Any], key: str, *, required: bool = False) -> float | None:
     """Resolve one forecast timestep from inference-known quantities in its own units."""
     if key not in ("dt_phys_s", "dt_ctu"):
@@ -67,6 +89,44 @@ class StateSpec3D:
 
 
 CYLINDER3D_STATE_SPEC = StateSpec3D(name="cylinder_wake_3d_c04")
+
+
+def _spacing_triplet(values) -> np.ndarray:
+    try:
+        spacing = np.asarray(values, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise PhysicsContractError("grid spacing must contain three positive finite values (dz, dy, dx)") from exc
+    if spacing.shape != (3,) or not np.isfinite(spacing).all() or not (spacing > 0).all():
+        raise PhysicsContractError("grid spacing must contain three positive finite values (dz, dy, dx)")
+    return spacing
+
+
+def resolve_grid_spacings(
+    grid: Mapping[str, Any], *, infer_diameter: bool = False
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Return (h/D, h in metres) in ZYX order. Batches with both grids may infer their diameter."""
+    spacing_star = grid.get("spacing_zyx")
+    spacing_m = grid.get("spacing_zyx_m")
+    if spacing_star is None and spacing_m is None:
+        spacing_m = CYLINDER3D_STATE_SPEC.default_spacing_m
+    if spacing_star is not None:
+        spacing_star = _spacing_triplet(spacing_star)
+    if spacing_m is not None:
+        spacing_m = _spacing_triplet(spacing_m)
+    if infer_diameter and "cylinder_diameter_m" not in grid and spacing_star is not None and spacing_m is not None:
+        # A single cylinder diameter must explain all three measured axes.
+        diameter = float(spacing_m[0]) / float(spacing_star[0])
+    else:
+        diameter = float(grid.get("cylinder_diameter_m", CYLINDER3D_STATE_SPEC.cylinder_diameter_m))
+    if not np.isfinite(diameter) or diameter <= 0:
+        raise PhysicsContractError("cylinder_diameter_m must be positive and finite")
+    if spacing_star is None:
+        spacing_star = _spacing_triplet(spacing_m / diameter)
+    elif spacing_m is None:
+        spacing_m = _spacing_triplet(spacing_star * diameter)
+    elif not np.allclose(spacing_star, spacing_m / diameter, rtol=1e-6, atol=0):
+        raise PhysicsContractError("dimensionless spacing_zyx must equal spacing_zyx_m / cylinder_diameter_m")
+    return tuple(spacing_star.tolist()), tuple(spacing_m.tolist())
 
 
 # Forbidden future-leakage keys that must never appear in inference conditions.
@@ -163,6 +223,9 @@ class Flow3DConditions:
     re_consistency_rtol: float = 0.01
     dt_consistency_rtol: float = 0.05
     extra_metadata: Mapping[str, Any] = field(default_factory=dict)
+    density_kg_m3: float | None = None
+    geometry_id: str | None = None
+    boundary_condition_id: str | None = None
 
     def __post_init__(self) -> None:
         # 1. Reject any forbidden future-leakage keys in extra_metadata or masks
@@ -170,6 +233,11 @@ class Flow3DConditions:
             forbidden = FORBIDDEN_FUTURE_CONDITION_KEYS.intersection(container.keys())
             if forbidden:
                 raise PhysicsContractError(f"future-leakage condition keys are forbidden: {sorted(forbidden)}")
+        if any(key in self.extra_metadata for key in ACTION_DESCRIPTOR_KEYS):
+            if (self.known_mask.get("action_schedule") is not True or self.valid_mask.get("action_schedule") is not True
+                    or self.extra_metadata.get("exogenous") is not True or not len(self.action_schedule)):
+                raise PhysicsContractError("action descriptors require a known, valid exogenous schedule")
+            action_descriptors(self.extra_metadata)
         if "future" in self.history_regime_hint.lower():
             raise PhysicsContractError("e_regime / history_regime_hint must be inferred strictly from history")
         if self.diameter_m <= 0 or not np.isfinite(self.diameter_m):
@@ -224,10 +292,14 @@ class Flow3DConditions:
             "known_mask": dict(self.known_mask),
             "valid_mask": dict(self.valid_mask),
         }
+        for name in ("density_kg_m3", "geometry_id", "boundary_condition_id"):
+            value = getattr(self, name)
+            if value is not None:
+                data[name] = value
         if self.known_mask.get("action_schedule"):
             data["extra_metadata"] = {
                 key: self.extra_metadata[key]
-                for key in ("action_channel", "action_unit", "action_times_s", "action_known_at_time_s", "exogenous")
+                for key in ACTION_METADATA_KEYS
                 if key in self.extra_metadata
             }
         return data

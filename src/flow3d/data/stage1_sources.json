@@ -1,0 +1,30 @@
+{
+  "registration": "g2_tenstep_v1/data/split_manifest.json",
+  "registration_sha256": "ea02a9ef779f49a6d9e5b164ae203eadaba2b1e737888be8c440e9437d3b61bc",
+  "source_dataset": "e:/cfd_3d/03_world_model_dataset",
+  "stage1": {
+    "re1m_wm_50steps.h5": {
+      "sha256": "b92f8e322145d0ba801e6534571159efffbed13378edc22724fa1aef3cb45a1b",
+      "ancestor_id": "e:/codex_comsol_takeover/20261113/cpu_fill/results/re1m_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph"
+    },
+    "re200k_wm_50steps.h5": {
+      "sha256": "65a4e4c6ce370c40d52b74db78aa6f7157b9be2ca861e6f4e336d8f34df52a87",
+      "ancestor_id": "e:/codex_comsol_takeover/20261113/cpu_fill/results/re200k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph"
+    },
+    "re350k_wm_50steps.h5": {
+      "sha256": "4f026957b9df3c44e2f4a9cf0a7c0f4240f6b883354b0d0ddef4e27f3b8d931e",
+      "ancestor_id": "e:/codex_comsol_takeover/20261113/cpu_fill/results/re350k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph"
+    }
+  },
+  "downstream_ancestor_ids": [
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re300k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph",
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re3m_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph",
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re40k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph",
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re500k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph",
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re700k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph",
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re80k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph"
+  ],
+  "reserved_ancestor_ids": [
+    "e:/codex_comsol_takeover/20261113/cpu_fill/results/re100k_mesh1_pilot/b2_rtol5e4_max005/b2_rtol5e4_max005.mph"
+  ]
+}

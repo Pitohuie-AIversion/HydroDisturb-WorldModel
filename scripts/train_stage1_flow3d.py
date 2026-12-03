@@ -28,7 +28,9 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from flow3d.data.dataset import Flow3DH5Dataset, collate_flow3d_stage1, stage1_split_identity
 from flow3d.data.schema import load_yaml_or_json_config
+from flow3d.data.stage1_sources import PROJECT_DATASET
 from flow3d.models import (
+    ElasticRuntimePlan,
     Flow3DStage1Autoencoder,
     configure_elastic_hardware,
     resolve_elastic_runtime_plan,
@@ -76,12 +78,17 @@ def parse_args() -> argparse.Namespace:
         help="Path to stage 1 YAML configuration file",
     )
     parser.add_argument(
+        "--runtime-profile", type=Path,
+        help="Overlay only the runtime section of this YAML file on --config. Explicit CLI options take precedence.",
+    )
+    parser.add_argument(
         "--dataset-dir",
         type=str,
-        default="/root/autodl-tmp/datasets/world_model",
+        default=str(PROJECT_DATASET),
         help="Path to directory containing certified HDF5 dataset files",
     )
-    parser.add_argument("--eligible-files", nargs="+", help="Train on these certified HDF5 filenames only")
+    parser.add_argument("--eligible-files", nargs="+",
+                        help="Train on these certified filenames; project datasets accept registered Stage 1 files")
     parser.add_argument("--ema", action=argparse.BooleanOptionalAction, default=None,
                         help="Use EMA weights for validation and G1")
     parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=None,
@@ -118,7 +125,7 @@ def parse_args() -> argparse.Namespace:
         "--batch-size",
         type=int,
         default=None,
-        help="Global batch size (defaults to elastic plan: 1 per active GPU)",
+        help="Override the global batch size calculated from the runtime configuration",
     )
     parser.add_argument(
         "--lr",
@@ -146,9 +153,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--amp-dtype",
         type=str,
-        default="bf16",
+        default=None,
         choices=["bf16", "fp16", "fp32"],
-        help="AMP precision dtype (default bf16)",
+        help="Override runtime.amp_dtype (defaults to bf16)",
     )
     parser.add_argument(
         "--eval-interval",
@@ -210,6 +217,25 @@ def parse_args() -> argparse.Namespace:
         help="Disable 1st-order boundary differences in Head-B curl/grad",
     )
     return parser.parse_args()
+
+
+def resolve_training_runtime(cfg: dict[str, Any], args: argparse.Namespace) -> tuple[ElasticRuntimePlan, int, int]:
+    if args.runtime_profile is not None:
+        path = args.runtime_profile
+        if not path.is_file():
+            path = REPO_ROOT / path
+        overlay = load_yaml_or_json_config(path).get("runtime")
+        if not isinstance(overlay, dict):
+            raise ValueError(f"Expected a runtime mapping in {path}")
+        cfg.setdefault("runtime", {}).update(overlay)
+    if args.amp_dtype is not None:
+        cfg.setdefault("runtime", {})["amp_dtype"] = args.amp_dtype
+    plan = resolve_elastic_runtime_plan(cfg, num_gpus=args.num_gpus)
+    batch_size = args.batch_size if args.batch_size is not None else plan.global_batch_size
+    num_workers = args.num_workers
+    if num_workers is None:
+        num_workers = cfg.get("runtime", {}).get("num_workers", min(8, plan.total_dataloader_workers))
+    return plan, batch_size, num_workers
 
 
 def main() -> None:
@@ -276,15 +302,10 @@ def main() -> None:
     save_dir.mkdir(parents=True, exist_ok=True)
 
     use_amp = not args.no_amp
-    amp_dtype = args.amp_dtype
-
     # 2. Elastic Hardware & Multi-GPU Runtime Plan
-    plan = resolve_elastic_runtime_plan(cfg, num_gpus=args.num_gpus)
+    plan, batch_size, num_workers = resolve_training_runtime(cfg, args)
+    amp_dtype = plan.amp_dtype
     configure_elastic_hardware(plan)
-    batch_size = args.batch_size if args.batch_size is not None else plan.global_batch_size
-    num_workers = args.num_workers
-    if num_workers is None:
-        num_workers = cfg.get("runtime", {}).get("num_workers", min(8, plan.total_dataloader_workers))
 
     logger.info("=" * 70)
     logger.info("FlowWorld-3D Stage 1 (3D DC-AE) Training Pipeline Initialized")

@@ -12,6 +12,7 @@ from flow3d.contracts import Flow3DBatch, PhysicsContractError, SampleProvenance
 from flow3d.data.adapters import inspect_world_model_dataset_manifest, load_world_model_h5_trajectory
 from flow3d.data.normalization import Flow3DNormalizer, Flow3DNormStats
 from flow3d.data.splits import SplitAssignment, temporal_block_split_with_purge, group_split_by_provenance
+from flow3d.data.stage1_sources import PROJECT_DATASET, resolve_stage1_files
 from stage1.io.manifest import sha256_file
 
 try:
@@ -65,7 +66,7 @@ class Flow3DH5Dataset(Dataset):
 
     def __init__(
         self,
-        dataset_dir: str | Path = "/root/autodl-tmp/datasets/world_model",
+        dataset_dir: str | Path = PROJECT_DATASET,
         eligible_files: Sequence[str] | None = None,
         split: str = "all",
         split_strategy: str = "temporal_block",
@@ -100,6 +101,10 @@ class Flow3DH5Dataset(Dataset):
             self._provenances = _shared_provenances
             self.file_names = list(eligible_files) if eligible_files is not None else []
         else:
+            # Stage 2 exports explicitly request an entire registered trajectory (split="all").
+            # Every Stage 1 partition and unspecified inventory must honor Stage 1 roles.
+            if self.split != "all" or eligible_files is None:
+                eligible_files = resolve_stage1_files(self.dataset_dir, eligible_files)
             # 1. Discover eligible files
             if eligible_files is not None:
                 self.file_names = [Path(f).name for f in eligible_files]
@@ -179,7 +184,7 @@ class Flow3DH5Dataset(Dataset):
     @classmethod
     def create_splits(
         cls,
-        dataset_dir: str | Path = "/root/autodl-tmp/datasets/world_model",
+        dataset_dir: str | Path = PROJECT_DATASET,
         eligible_files: Sequence[str] | None = None,
         split_strategy: str = "temporal_block",
         purge_gap_frames: int = 4,
@@ -191,10 +196,10 @@ class Flow3DH5Dataset(Dataset):
         trajectory_cache: dict[str, tuple[Flow3DBatch, dict[str, Any]]] | None = None,
     ) -> tuple["Flow3DH5Dataset", "Flow3DH5Dataset", "Flow3DH5Dataset"]:
         """Instantiate train, val, test datasets sharing single preloaded memory buffer."""
-        master = cls(
+        train_ds = cls(
             dataset_dir=dataset_dir,
             eligible_files=eligible_files,
-            split="all",
+            split="train",
             split_strategy=split_strategy,
             purge_gap_frames=purge_gap_frames,
             train_ratio=train_ratio,
@@ -204,23 +209,9 @@ class Flow3DH5Dataset(Dataset):
             as_torch_tensors=as_torch_tensors,
             trajectory_cache=trajectory_cache,
         )
-        train_ds = cls(
-            dataset_dir=dataset_dir,
-            eligible_files=master.file_names,
-            split="train",
-            split_strategy=split_strategy,
-            purge_gap_frames=purge_gap_frames,
-            train_ratio=train_ratio,
-            val_ratio=val_ratio,
-            test_ratio=test_ratio,
-            normalizer=normalizer,
-            as_torch_tensors=as_torch_tensors,
-            _shared_samples=master._samples,
-            _shared_provenances=master._provenances,
-        )
         val_ds = cls(
             dataset_dir=dataset_dir,
-            eligible_files=master.file_names,
+            eligible_files=train_ds.file_names,
             split="val",
             split_strategy=split_strategy,
             purge_gap_frames=purge_gap_frames,
@@ -229,12 +220,12 @@ class Flow3DH5Dataset(Dataset):
             test_ratio=test_ratio,
             normalizer=normalizer,
             as_torch_tensors=as_torch_tensors,
-            _shared_samples=master._samples,
-            _shared_provenances=master._provenances,
+            _shared_samples=train_ds._samples,
+            _shared_provenances=train_ds._provenances,
         )
         test_ds = cls(
             dataset_dir=dataset_dir,
-            eligible_files=master.file_names,
+            eligible_files=train_ds.file_names,
             split="test",
             split_strategy=split_strategy,
             purge_gap_frames=purge_gap_frames,
@@ -243,8 +234,8 @@ class Flow3DH5Dataset(Dataset):
             test_ratio=test_ratio,
             normalizer=normalizer,
             as_torch_tensors=as_torch_tensors,
-            _shared_samples=master._samples,
-            _shared_provenances=master._provenances,
+            _shared_samples=train_ds._samples,
+            _shared_provenances=train_ds._provenances,
         )
         return train_ds, val_ds, test_ds
 
@@ -319,6 +310,7 @@ class Flow3DH5Dataset(Dataset):
                 "b": sample.b,
                 "spacing_m": sample.spacing_m,
                 "spacing_star": sample.spacing_star,
+                "cylinder_diameter_m": sample.cylinder_diameter_m,
                 "case_id": sample.case_id,
                 "reynolds_number": sample.reynolds_number,
                 "u0_m_s": sample.u0_m_s,
@@ -339,6 +331,7 @@ class Flow3DH5Dataset(Dataset):
             "b": t_b,
             "spacing_m": sample.spacing_m,
             "spacing_star": sample.spacing_star,
+            "cylinder_diameter_m": sample.cylinder_diameter_m,
             "case_id": sample.case_id,
             "reynolds_number": sample.reynolds_number,
             "u0_m_s": sample.u0_m_s,
@@ -375,17 +368,28 @@ def stage1_split_identity(
 def collate_flow3d_stage1(
     batch_list: Sequence[dict[str, Any]], *, include_phys_field: bool = True,
 ) -> dict[str, Any]:
-    """Collate frames into [B, C, Z, Y, X] tensors, optionally omitting the evaluation target."""
+    """Collate frames whose SI and dimensionless grids share one spacing per axis."""
     _require_torch()
-    batch: dict[str, Any] = {"norm_field": torch.stack([item["norm_field"] for item in batch_list], dim=0)}
+    if len(batch_list) == 0:
+        raise PhysicsContractError("cannot collate an empty Stage 1 batch")
+    batch: dict[str, Any] = {}
+    for key in ("spacing_m", "spacing_star"):
+        try:
+            values = np.asarray([item[key] for item in batch_list], dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise PhysicsContractError(f"{key} must have three positive finite values per Stage 1 frame") from exc
+        if values.shape != (len(batch_list), 3) or not np.isfinite(values).all() or (values <= 0).any():
+            raise PhysicsContractError(f"{key} must have three positive finite values per Stage 1 frame")
+        # The coordinates may have been serialized in float32. Use relative tolerance
+        # only, so a small cell size cannot hide an appreciable change in grid scale.
+        if not np.allclose(values, values[0], rtol=1e-6, atol=0):
+            raise PhysicsContractError(f"mixed {key} in Stage 1 batch; group frames by SI and dimensionless spacing")
+        batch[key] = tuple(values[0].tolist())
+    batch["norm_field"] = torch.stack([item["norm_field"] for item in batch_list], dim=0)
     if include_phys_field:
         batch["phys_field"] = torch.stack([item["phys_field"] for item in batch_list], dim=0)
     batch["geometry"] = torch.stack([item["geometry"] for item in batch_list], dim=0)
     batch["b"] = torch.stack([item["b"] for item in batch_list], dim=0)
-
-    # Spacings should be uniform across the verified dataset
-    batch["spacing_m"] = batch_list[0]["spacing_m"]
-    batch["spacing_star"] = batch_list[0]["spacing_star"]
 
     batch["meta"] = [
         {
@@ -402,7 +406,7 @@ def collate_flow3d_stage1(
 
 
 def create_stage1_dataloaders(
-    dataset_dir: str | Path = "/root/autodl-tmp/datasets/world_model",
+    dataset_dir: str | Path = PROJECT_DATASET,
     batch_size: int = 1,
     num_workers: int = 4,
     pin_memory: bool = True,
@@ -414,27 +418,8 @@ def create_stage1_dataloaders(
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
     """Creates train, validation, and test PyTorch DataLoaders for Stage 1."""
     _require_torch()
-    train_ds = Flow3DH5Dataset(
+    train_ds, val_ds, test_ds = Flow3DH5Dataset.create_splits(
         dataset_dir=dataset_dir,
-        split="train",
-        split_strategy=split_strategy,
-        purge_gap_frames=purge_gap_frames,
-        train_ratio=train_ratio,
-        val_ratio=val_ratio,
-        test_ratio=test_ratio,
-    )
-    val_ds = Flow3DH5Dataset(
-        dataset_dir=dataset_dir,
-        split="val",
-        split_strategy=split_strategy,
-        purge_gap_frames=purge_gap_frames,
-        train_ratio=train_ratio,
-        val_ratio=val_ratio,
-        test_ratio=test_ratio,
-    )
-    test_ds = Flow3DH5Dataset(
-        dataset_dir=dataset_dir,
-        split="test",
         split_strategy=split_strategy,
         purge_gap_frames=purge_gap_frames,
         train_ratio=train_ratio,

@@ -16,4 +16,4 @@
 
 原始采样记录了采集时的内存占用、GPU 显存和探测来源。[查看硬件快照](../artifacts/server_capacity/blackwell-20261124/hardware.json)
 
-本机 Flow3D Stage 1 的默认训练配置使用 BF16，批量 24，16 个 CPU 线程，三条轨迹预载入内存。实测吞吐、其他批量和启动方法见[本机调优记录](../artifacts/server_capacity/blackwell-20261124/report.md)。
+本机 Flow3D Stage 1 的默认训练配置使用 BF16，批量 24，16 个 CPU 线程，三条轨迹预载入内存。后续训练可直接载入[通用训练模板](../configs/flow3d/stage1.blackwell.yaml)。实测吞吐、其他批量和启动方法见[本机调优记录](../artifacts/server_capacity/blackwell-20261124/report.md)。

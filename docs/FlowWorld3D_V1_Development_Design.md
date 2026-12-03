@@ -229,7 +229,7 @@ HydroDisturb-WorldModel/
 | **R2 · G1 结构** | 已通过结构验证 | 3D DC-AE (`S2C/C2S`) + `Spatial Transformer ×1` + 可配置 Latent Norm + Head-A (Direct/Proj) & Head-B (Regularized Curl) + `PhysicalReadout3D` | 前后向形状、梯度反传、Head-A/B 对照测试与 `64×96×192` 显存/吞吐基准（见 `docs/FlowWorld3D_AI_Coding_R2_Prompt.md`） | 编码器-解码器零跨层 skip；`Spatial Transformer ×1` 真实生效（禁 `depth=0`）；2 通道 `geometry` 解码无误；Head-A/B 在解析无散场上通过物理算子核验 |
 | **R3 · G1/G2 训练** | 已完成双头重构比较和独立验证祖先十步筛选 | 重构训练与轻量潜预测筛选 | 按留出祖先分别报告 m/s 和 Pa 误差、同层近壁速度误差及散度 | 用验证集选模型。缓存 v2 验证 checkpoint、归一化与数据集身份、索引和实际分片的 SHA-256。 |
 | **R4 · 条件接口** | 确定性五槽接口已运行，成对物理干预待评 | 物理条件、已知动作和纯历史流态 | 匹配、错配、恒定条件及未来不可见性测试 | 条件置换检验接口；干预的物理响应按下文的成对 CFD 分支验收。 |
-| **R5 · G3 演化** | 确定性支路已在验证集运行，正式 G3 测试待评 | Clean/Query 动力学与 FIFO 自回归 | 同一留出集上对照 Persistence 和 Delta-z 的逐时距物理误差 | 瞬态、稳态频谱、干预响应各自满足下列条件后报告。 |
+| **R5 · G3 演化** | 确定性与含噪源 Mode-FM 均完成 H10 瞬态留出测试 | 四帧历史、Clean/Query、FIFO 自回归、独立成员解码 | 确定性模型通过预设的两项平均点预测门槛；Mode-FM 集合的点预测和概率门槛均未通过 | [未来状态预测实测](FlowWorld3D_Future_State_Forecast.md) |
 
 ### G3 数据采集与通过条件
 

@@ -184,7 +184,8 @@ def save_forecaster(model: nn.Module, path: str | Path, *, metadata: dict | None
 
         if not isinstance(model, ConditionedForecaster):
             raise ValueError("unsupported forecaster type")
-        payload.update(format="flow3d.mode_res.clean_query.v1", width=model.width, num_heads=model.num_heads)
+        payload.update(format="flow3d.mode_res.clean_query.v1", width=model.width, num_heads=model.num_heads,
+                       increment_factor=model.increment_factor)
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as temp:
         temp_path = Path(temp.name)
@@ -205,7 +206,8 @@ def load_forecaster(
     elif payload.get("format") == "flow3d.mode_res.clean_query.v1":
         from flow3d.training.dynamics import ConditionedForecaster
 
-        model = ConditionedForecaster(payload["channels"], payload["history_length"], payload["width"], payload["num_heads"])
+        model = ConditionedForecaster(payload["channels"], payload["history_length"], payload["width"],
+                                      payload["num_heads"], increment_factor=payload.get("increment_factor", 1.0))
     else:
         raise ValueError("unsupported Mode-Res checkpoint format")
     model.load_state_dict(payload["state_dict"], strict=True)

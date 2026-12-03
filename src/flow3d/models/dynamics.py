@@ -11,6 +11,14 @@ import torch.nn.functional as F
 from .spatial_transformer import SinusoidalPosEmb3D, SpatialTransformerBlock3D
 
 
+def validate_increment_factor(value: float) -> float:
+    """Validate the fraction of the fixed-cadence latent increment to carry forward."""
+    value = float(value)
+    if not 0.0 <= value <= 1.0:
+        raise ValueError("increment_factor must be finite and in [0, 1]")
+    return value
+
+
 class CleanQueryModeRes(nn.Module):
     """A single spatial/causal temporal Clean block and an unmasked next-frame Query.
 
@@ -65,23 +73,33 @@ class CleanQueryModeRes(nn.Module):
         batch, length, _ = tokens.shape
         return tokens.reshape(batch, length, self.num_heads, self.width // self.num_heads).transpose(1, 2)
 
-    def clean_tokens(self, history_z: Tensor) -> Tensor:
-        """Encode each spatial frame, then each voxel's ordered prefix, into [B,L,N,width]."""
+    def clean_tokens(self, history_z: Tensor, *, frame_slots: Tensor | None = None,
+                     physical_time_embedding: Tensor | None = None) -> Tensor:
+        """Encode each frame's spatial tokens and optional condition slots, then its causal history."""
         if (history_z.ndim != 6 or not 1 <= history_z.shape[1] <= self.history_length
                 or history_z.shape[2] != self.channels):
             raise ValueError("expected history_z[B,L,channels,Z,Y,X] with 1 <= L <= history_length")
         batch, length, _, depth, height, width = history_z.shape
-        voxels = depth * height * width
         tokens = self.latent_in(history_z.flatten(3).transpose(2, 3))
         positions = self.spatial_pos(depth, height, width, tokens.device, tokens.dtype)
-        tokens = self.spatial((tokens + positions).reshape(batch * length, voxels, self.width))
-        tokens = tokens.reshape(batch, length, voxels, self.width).transpose(1, 2)
-        timeline = tokens.reshape(batch * voxels, length, self.width) + self.time_pos[-length:].to(tokens.dtype)
+        tokens = tokens + positions
+        if frame_slots is not None:
+            if frame_slots.shape != (batch, length, 5, self.width):
+                raise ValueError("expected five condition slots per frame")
+            tokens = torch.cat((tokens, frame_slots.to(tokens.dtype)), dim=2)
+        if physical_time_embedding is not None:
+            if physical_time_embedding.shape != (batch, length, self.width):
+                raise ValueError("expected a physical time embedding for each frame")
+            tokens = tokens + physical_time_embedding.to(tokens.dtype)[:, :, None]
+        count = tokens.shape[2]
+        tokens = self.spatial(tokens.reshape(batch * length, count, self.width))
+        tokens = tokens.reshape(batch, length, count, self.width).transpose(1, 2)
+        timeline = tokens.reshape(batch * count, length, self.width) + self.time_pos[-length:].to(tokens.dtype)
         q, k, v = self.temporal_qkv(self.temporal_norm(timeline)).chunk(3, dim=-1)
         attended = F.scaled_dot_product_attention(self._heads(q), self._heads(k), self._heads(v),
                                                   is_causal=True)
         timeline = timeline + self.temporal_out(attended.transpose(1, 2).reshape_as(timeline))
-        return timeline.reshape(batch, voxels, length, self.width).transpose(1, 2)
+        return timeline.reshape(batch, count, length, self.width).transpose(1, 2)
 
     def _next_background(self, history_b: Tensor, clean_last: Tensor, dt: Tensor) -> Tensor:
         # Form dimensionless history in the coordinate system of the last observed frame.
@@ -110,7 +128,8 @@ class CleanQueryModeRes(nn.Module):
         return torch.cat((next_means, next_scales), dim=-1)
 
     def forward(self, history_z: Tensor, history_b: Tensor, conditions: Tensor,
-                dt_ctu: Tensor) -> tuple[Tensor, Tensor]:
+                dt_ctu: Tensor, *, increment_factor: float = 1.0) -> tuple[Tensor, Tensor]:
+        increment_factor = validate_increment_factor(increment_factor)
         if history_z.ndim != 6:
             raise ValueError("expected history_z[B,L,channels,Z,Y,X]")
         batch, length = history_z.shape[:2]
@@ -137,5 +156,8 @@ class CleanQueryModeRes(nn.Module):
         last = history_z[:, -1].float()
         # At fixed cadence dt, dt * the observed secant rate equals this last increment.
         previous = history_z[:, max(0, length - 2)].float()
-        next_z = last + (last - previous) + dt.view(-1, 1, 1, 1, 1) * rate
+        increment = last - previous
+        if increment_factor != 1.0:
+            increment = increment * increment_factor
+        next_z = last + increment + dt.view(-1, 1, 1, 1, 1) * rate
         return next_z, self._next_background(history_b, clean_last, dt)

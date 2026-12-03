@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from flow3d.contracts import ACTION_DESCRIPTOR_KEYS
 from flow3d.data.adapters import _admit_manifest_row, _audit_files, _source_key, load_world_model_h5_trajectory
 from flow3d.data.dataset import Flow3DH5Dataset, stage1_split_identity
 from flow3d.data.interventions import validated_intervention
@@ -135,6 +138,7 @@ def export_latent_cache(checkpoint_dir: Path, dataset_dir: Path, output_dir: Pat
 
 
 _DOWNSTREAM_FORMAT = "flow3d.downstream.latents.v1"
+_HELDOUT_FORMAT = "flow3d.downstream.heldout.v1"
 
 
 def _planned_trajectories(plan):
@@ -307,14 +311,18 @@ class LatentCache:
         self._audit = index["admission_sha256"]
         self._source_dir = Path(source_dir).resolve() if source_dir is not None else None
         self.downstream_split_sha256 = None
-        if index["format"] == _DOWNSTREAM_FORMAT:
+        self.training_cache_sha256 = index.get("training_cache_sha256")
+        if index["format"] in (_DOWNSTREAM_FORMAT, _HELDOUT_FORMAT):
             split_file = self._root / "downstream_split.json"
             self.downstream_split_sha256 = sha256_file(split_file)
             if self.downstream_split_sha256 != index["downstream_split_sha256"]:
                 raise CheckpointIntegrityError("downstream split manifest was changed")
             plan = json.loads(split_file.read_bytes())
             planned = _planned_trajectories(plan)
-            cached = [row for row in planned if row["split"] != "test"]
+            heldout = index["format"] == _HELDOUT_FORMAT
+            if heldout != (self.training_cache_sha256 is not None):
+                raise CheckpointIntegrityError("incorrect parent binding for downstream cache")
+            cached = [row for row in planned if (row["split"] == "test") == heldout]
             if (sha256_json(index["stage1_split_identity"]) != contract["split_sha256"]
                     or index["stage1_admission_sha256"]["manifest.json"] != contract["dataset_manifest_sha256"]
                     or self._audit != plan["admission_sha256"] or len(cached) != len(self.segments)
@@ -375,6 +383,7 @@ class LatentCache:
         if (spec is None or cond["action_schedule"] != spec["values"]
                 or meta.get("action_times_s") != times.tolist() or meta.get("action_unit") != spec["unit"]
                 or meta.get("action_channel") != spec["channel"]
+                or any(meta[key] != spec.get(key) for key in ACTION_DESCRIPTOR_KEYS if key in meta)
                 or meta.get("action_known_at_time_s") != spec["known_at_time_s"]):
             raise CheckpointIntegrityError(f"legacy cached action differs from G0 intervention: {name}")
         return {**cond, "extra_metadata": {**meta, "exogenous": True}}
@@ -439,3 +448,68 @@ def load_latent_cache(manifest_path: Path, *, expected_contract=None, source_dir
     index = json.loads(Path(verified["cache_index_path"]).read_text(encoding="utf-8"))
     strategy = payload["config"]["training"].get("split_strategy", "temporal_block")
     return LatentCache(verified, index, payload["contract"], strategy, source_dir=source_dir)
+
+
+def export_evaluation_cache(training_manifest, dataset_dir, output_dir, device="cpu"):
+    """Encode registered test trajectories with the exact bytes of the training cache's frozen model."""
+    training_manifest, directory, out = (Path(p).resolve() for p in (training_manifest, dataset_dir, output_dir))
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise FileExistsError(f"cache output directory must be new or empty: {out}")
+    manifest_bytes = training_manifest.read_bytes()
+    digest = sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes)
+    parent = load_latent_cache(training_manifest)
+    if parent.downstream_split_sha256 is None or parent.training_cache_sha256 is not None:
+        raise CheckpointContractError("held-out export requires the downstream train/validation cache")
+    parent_index = training_manifest.parent / manifest["cache_index"]
+    parent_bytes = parent_index.read_bytes()
+    if sha256(parent_bytes).hexdigest() != manifest["cache_index_sha256"]:
+        raise CheckpointIntegrityError("training cache index changed during held-out export")
+    plan_path = parent_index.parent / "downstream_split.json"
+    plan_bytes = plan_path.read_bytes()
+    plan = json.loads(plan_bytes)
+    if _sidecar_hashes(directory) != plan["admission_sha256"]:
+        raise CheckpointIntegrityError("held-out source admission records differ from the frozen split")
+    model = parent.load_model(device)
+    selected = [row for row in _planned_trajectories(plan) if row["split"] == "test"]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".heldout-", dir=out.parent) as tmp:
+        staging = Path(tmp)
+        checkpoint = staging / parent.checkpoint_path.name
+        shutil.copyfile(parent.checkpoint_path, checkpoint)
+        split_copy = staging / "downstream_split.json"
+        split_copy.write_bytes(plan_bytes)
+        if sha256_file(checkpoint) != parent.checkpoint_sha256 or sha256_file(split_copy) != parent.downstream_split_sha256:
+            raise CheckpointIntegrityError("held-out export inputs changed while copying")
+        segments = []
+        for i, row in enumerate(selected):
+            print(f"Encoding test {row['file_name']} on {device}", flush=True)
+            segments.append(_encode_downstream_file(directory, row, staging / f"test-{i:04d}.npz",
+                                                    model, device, parent.contract["latent_shape"]))
+        if sha256_file(training_manifest) != digest or _sidecar_hashes(directory) != plan["admission_sha256"]:
+            raise CheckpointIntegrityError("held-out export inputs changed during encoding")
+        index = json.loads(parent_bytes)
+        membership = {split: [] for split in _SPLITS}
+        membership["test"] = [[row["file_name"], frame["case_id"], frame["time_idx"]]
+                              for row in segments for frame in row["frames"]]
+        index.update(format=_HELDOUT_FORMAT, training_cache_sha256=digest, segments=segments,
+                     shards=[row["shard"] for row in segments],
+                     split_identity={"files": parent.split_identity["files"], "splits": membership})
+        (staging / "index.json").write_text(json.dumps(index, indent=2, allow_nan=False) + "\n")
+        CheckpointManager(staging).create_frozen_manifest(
+            checkpoint, contract=parent.contract, cache_index="index.json", output_path="cache_manifest.json")
+        staging.rename(out)
+    return out / "cache_manifest.json"
+
+
+def load_evaluation_cache(eval_manifest, training_manifest, *, source_dir=None):
+    """Verify the held-out cache against the training manifest used by the forecaster."""
+    digest = sha256_file(training_manifest)
+    parent = load_latent_cache(training_manifest)
+    held = load_latent_cache(eval_manifest, expected_contract=parent.contract, source_dir=source_dir)
+    if (not parent.downstream_split_sha256 or parent.training_cache_sha256 is not None
+            or held.training_cache_sha256 != digest or held.checkpoint_sha256 != parent.checkpoint_sha256
+            or held.downstream_split_sha256 != parent.downstream_split_sha256
+            or sha256_file(training_manifest) != digest):
+        raise CheckpointIntegrityError("held-out cache does not match the original training cache")
+    return held

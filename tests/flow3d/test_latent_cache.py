@@ -10,7 +10,9 @@ torch = pytest.importorskip("torch")
 from tests.flow3d.test_h5_integrity import _branch_pair, trajectory
 
 from flow3d.data.dataset import Flow3DH5Dataset, stage1_split_identity
-from flow3d.data.latent_cache import export_downstream_cache, export_latent_cache, load_latent_cache
+from flow3d.data.latent_cache import (
+    export_downstream_cache, export_evaluation_cache, export_latent_cache, load_evaluation_cache, load_latent_cache,
+)
 from flow3d.data.normalization import SI_NORMALIZER_VERSION
 from flow3d.models import Flow3DStage1Autoencoder
 from stage1.io.checkpoint import CheckpointContractError, CheckpointIntegrityError, CheckpointManager, sha256_file, sha256_json
@@ -131,7 +133,8 @@ def test_downstream_export_seals_new_split_without_opening_test_fields(trajector
                 admission_sha256={name: sha256_file(downstream / name) for name in sidecars})
     split_file = downstream / "split.json"
     # A reserved origin is already registered. Its CFD payload is intentionally unavailable to the exporter.
-    (downstream / "test.h5").unlink()
+    reserved = tmp_path / "reserved-test.h5"
+    (downstream / "test.h5").rename(reserved)
     output = tmp_path / "export"
     leaked = dict(plan, stage1_ancestor_ids=[*plan["stage1_ancestor_ids"], planned[1]["ancestor_id"]])
     split_file.write_text(json.dumps(leaked))
@@ -148,6 +151,21 @@ def test_downstream_export_seals_new_split_without_opening_test_fields(trajector
     val, = cache.sequences("val")
     assert val["step_indices"] == list(range(110, 122)) and val["ancestor_id"] == planned[1]["ancestor_id"]
     assert cache.targets_si(val, downstream).shape == (12, 4, 8, 8, 8)
+    with pytest.raises(FileNotFoundError):
+        export_evaluation_cache(manifest, downstream, tmp_path / "heldout")
+    assert not (tmp_path / "heldout").exists()
+    reserved.rename(downstream / "test.h5")
+    held_manifest = export_evaluation_cache(manifest, downstream, tmp_path / "heldout")
+    held = load_evaluation_cache(held_manifest, manifest, source_dir=downstream)
+    test, = held.sequences("test")
+    assert not list(held.sequences("train")) and not list(held.sequences("val"))
+    assert test["ancestor_id"] == planned[2]["ancestor_id"]
+    assert held.targets_si(test, downstream).shape == (12, 4, 8, 8, 8)
+    assert held.checkpoint_sha256 == cache.checkpoint_sha256
+    stale_manifest = output / "other.json"
+    stale_manifest.write_bytes(manifest.read_bytes() + b"\n")
+    with pytest.raises(CheckpointIntegrityError, match="original training cache"):
+        load_evaluation_cache(held_manifest, stale_manifest)
     (output / "downstream_split.json").write_text("{}")
     with pytest.raises(CheckpointIntegrityError, match="split manifest was changed"):
         load_latent_cache(manifest)
