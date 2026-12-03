@@ -22,6 +22,22 @@ from flow3d.physics.operators import (
 )
 
 
+def radial_spectrum_bins(
+    shape: tuple[int, int, int], spacing: Sequence[float], num_bins: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return shell centers and rFFT-grid indices; indices outside [0,num_bins) are excluded."""
+    nz, ny, nx = shape
+    dz, dy, dx = spacing
+    kz = 2.0 * np.pi * np.fft.fftfreq(nz, d=dz)
+    ky = 2.0 * np.pi * np.fft.fftfreq(ny, d=dy)
+    kx = 2.0 * np.pi * np.fft.rfftfreq(nx, d=dx)
+    kmag = np.sqrt(kz[:, None, None] ** 2 + ky[None, :, None] ** 2 + kx[None, None, :] ** 2)
+    k_max = float(min(np.pi / dz, np.pi / dy, np.pi / dx))
+    k_min = float(min(2.0 * np.pi / (nz * dz), 2.0 * np.pi / (ny * dy), 2.0 * np.pi / (nx * dx)))
+    edges = np.linspace(k_min * 0.5, k_max, int(num_bins) + 1)
+    return 0.5 * (edges[:-1] + edges[1:]), np.digitize(kmag, edges) - 1
+
+
 def compute_3d_energy_spectrum(
     vel_3zyx: np.ndarray,
     fluid_mask: np.ndarray,
@@ -67,20 +83,11 @@ def compute_3d_energy_spectrum(
             weights[-1] = 1.0
         ek_3d += 0.5 * p_c * weights[None, None, :]
 
-    kz = 2.0 * np.pi * np.fft.fftfreq(nz, d=dz)
-    ky = 2.0 * np.pi * np.fft.fftfreq(ny, d=dy)
-    kx = 2.0 * np.pi * np.fft.rfftfreq(nx, d=dx)
-    kmag = np.sqrt(kz[:, None, None] ** 2 + ky[None, :, None] ** 2 + kx[None, None, :] ** 2)
-
-    k_max = float(min(np.pi / dz, np.pi / dy, np.pi / dx))
-    k_min = float(min(2.0 * np.pi / (nz * dz), 2.0 * np.pi / (ny * dy), 2.0 * np.pi / (nx * dx)))
-    edges = np.linspace(k_min * 0.5, k_max, int(num_bins) + 1)
-    centers = 0.5 * (edges[:-1] + edges[1:])
+    centers, bin_grid = radial_spectrum_bins((nz, ny, nx), (dz, dy, dx), num_bins)
     e_bins = np.zeros(int(num_bins), dtype=np.float64)
 
-    flat_k = kmag.ravel()
     flat_e = ek_3d.ravel()
-    bin_idx = np.digitize(flat_k, edges) - 1
+    bin_idx = bin_grid.ravel()
     for b in range(int(num_bins)):
         sel = bin_idx == b
         if np.any(sel):
@@ -95,6 +102,8 @@ def evaluate_stage1_frame_si(
     geometry_2zyx: np.ndarray,
     spacing_zyx_m: Sequence[float],
     num_spectrum_bins: int = 24,
+    *,
+    cylinder_diameter_m: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate a single 3D reconstructed frame in SI units against ground truth."""
     pred = np.asarray(pred_phys_4zyx, dtype=np.float64)
@@ -161,7 +170,9 @@ def evaluate_stage1_frame_si(
         near_wall_vel_rmse = 0.0
         near_wall_vel_rel_l2 = 0.0
 
-    bc_pred = evaluate_cylinder_boundary_conditions(pred, geom[0], sdf_over_d, sp)
+    bc_pred = evaluate_cylinder_boundary_conditions(
+        pred, geom[0], sdf_over_d, sp, reference_4ch=gt, cylinder_diameter_m=cylinder_diameter_m
+    )
     bc_gt = evaluate_cylinder_boundary_conditions(gt, geom[0], sdf_over_d, sp)
 
     # Solid leakage check
@@ -223,6 +234,7 @@ def evaluate_stage1_frame_si(
         "outer_face_vel_rmse_ms": outer_face_vel_rmse,
         "near_wall_vel_rmse_ms": near_wall_vel_rmse,
         "near_wall_vel_rel_l2": near_wall_vel_rel_l2,
+        "cylinder_wall_flux": bc_pred.cylinder_wall_flux,
         "near_wall_un_rms_pred_ms": float(bc_pred.first_shell_normal_speed_rms),
         "near_wall_un_rms_gt_ms": float(bc_gt.first_shell_normal_speed_rms),
         "near_wall_ut_rms_pred_ms": float(bc_pred.first_shell_tangential_speed_rms),

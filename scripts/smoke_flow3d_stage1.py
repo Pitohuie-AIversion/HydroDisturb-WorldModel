@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from flow3d.contracts import CYLINDER3D_STATE_SPEC, resolve_grid_spacings
 from flow3d.data.fixtures import make_analytical_divergence_free_field_3d, make_cylinder_geometry_3d
 from flow3d.data.normalization import Flow3DNormalizer
 from flow3d.data.schema import load_yaml_or_json_config
@@ -79,25 +80,6 @@ def _resolve_amp_torch_dtype(amp_dtype: str):
     if norm == "fp32":
         return None
     raise ValueError(f"unsupported amp_dtype {amp_dtype!r}; expected 'bf16', 'fp16', or 'fp32'")
-
-
-def _grid_spacings(grid: dict[str, Any]) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Return model spacing in diameters and physical spacing in meters."""
-    diameter = float(grid["cylinder_diameter_m"])
-    if not np.isfinite(diameter) or diameter <= 0:
-        raise ValueError("cylinder_diameter_m must be positive and finite")
-    spacing_m = grid.get("spacing_zyx_m")
-    if spacing_m is None:
-        spacing_m = np.asarray(grid.get("spacing_zyx", (0.01875 / diameter,) * 3)) * diameter
-    spacing_m = np.asarray(spacing_m, dtype=float)
-    if spacing_m.shape != (3,) or not np.isfinite(spacing_m).all() or not (spacing_m > 0).all():
-        raise ValueError("grid spacing must contain three positive finite values")
-    spacing_star = spacing_m / diameter
-    if "spacing_zyx" in grid:
-        supplied = np.asarray(grid["spacing_zyx"], dtype=float)
-        if supplied.shape != (3,) or not np.allclose(supplied, spacing_star, rtol=1e-6, atol=0):
-            raise ValueError("dimensionless spacing_zyx must equal spacing_zyx_m / cylinder_diameter_m")
-    return tuple(spacing_star.tolist()), tuple(spacing_m.tolist())
 
 
 def _smoke_loss(out):
@@ -467,8 +449,9 @@ def main() -> None:
         plan = replace(plan, device_ids=(explicit_dev_idx,), devices=(dev_str,), primary_device=dev_str)
     hw_applied = configure_elastic_hardware(plan)
 
-    spacing_star, spacing_m = _grid_spacings(cfg_base["grid"])
-    diameter = float(cfg_base["grid"]["cylinder_diameter_m"])
+    grid = cfg_base.get("grid", {})
+    spacing_star, spacing_m = resolve_grid_spacings(grid)
+    diameter = float(grid.get("cylinder_diameter_m", CYLINDER3D_STATE_SPEC.cylinder_diameter_m))
 
     geom_np, _ = make_cylinder_geometry_3d((nz, ny, nx), spacing_m, cylinder_diameter_m=diameter)
     field_np, _ = make_analytical_divergence_free_field_3d((nz, ny, nx), spacing_m, u0_m_s=0.5)

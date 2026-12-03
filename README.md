@@ -23,14 +23,143 @@
 | **R1 · G0（三维数据契约与物理算子底座）** | **已完成（`f5dc000`）** | 已完成 `src/flow3d/` 核心契约、3 套本地 3D CFD 数据源适配器（含 `c04_wm_25steps_golden.h5` 合成伪数据与 `re180k` 错配自动隔离）、防泄漏切分、逐帧 6 维归一化、相容 `div_h/curl_h`、近壁第一层流体检验、`cli/inspect_data.py` 与 `tests/flow3d/` 4 套单测，并修复 `src/stage1/` 既有 P0 缺陷。 |
 | **R2 · G1（Stage 1 结构与双物理头）** | 已完成结构验证 | 3D DC-AE 和两种物理头已通过单卡全尺寸 BF16 前后向测试。重构精度随 R3 训练验收。 |
 | **R3 · G2（冻结表示筛选）** | 已完成十步验证 | 在两个独立验证祖先、8 个起点上用相同的轻量预测器筛选，A830 的十步速度和压力 RMSE 均低于 B475。 |
-| **R4–R5（条件与时序预测）** | 确定性流程已完成十步验证 | 五类条件与四帧历史驱动 Clean/Query Mode-Res，逐步预测潜变量和六维背景统计量，解码得到 SI 流场。预留测试、Mode-FM、稳态频谱和物理干预待评。 |
+| **R4–R5（条件与时序预测）** | 两种模型均已完成十步预测及留出测试 | 可从四帧原始观测预测未来的三维速度和压力。A830 + Clean/Query 的留出平均点预测通过十步门槛；含噪源 Mode-FM 的 16 成员集合未通过本次点预测与概率评分门槛。 |
 
 按工况拆开后，十步全场收益集中在 Re=500,000。Re=40,000 的真实流场线性外推误差更低，两条验证轨迹上 H20、H45 的平均误差均以保持最后一帧更低。[分工况验证、近壁误差和独立重放](docs/FlowWorld3D_Validation_Calibration_20261124.md)
 
 训练权重、冻结缓存和物理场预测保存在本地运行目录。下方命令可从一次有数据划分记录的 Stage 1 训练生成这些产物。
 
+## 用四帧已知流场预测未来十帧
+
+本机确定性候选采用 A854 冻结编码器和解码器、G9 时序权重及直接物理场读出。下面的命令从 Re=50 万的最后四帧观测预测之后十帧。可把 `--history` 换成同网格、同格式的新观测。候选包已经保存滚动系数，首步使用完整增量，从第二步起保留 75%。[候选锁定与验收规则](/root/autodl-tmp/model/g13_forecast_lock/lock.json) · [逐工况开发验证](/root/autodl-tmp/model/g13_forecast_lock/summary.md)
+
+```bash
+bundle=/root/autodl-tmp/model/g13_forecast_lock/bundle
+g3=/root/autodl-tmp/model/g3_fullflow_v1
+.venv/bin/python -m flow3d.cli.predict_from_history \
+  --history "$g3/forecast/four_frame_history.npz" \
+  --cache-manifest "$bundle/cache_manifest.json" \
+  --model "$bundle/forecaster.pt" --horizon 10 --device cuda:0 \
+  --output artifacts/my_future_10.npz
+```
+
+输入中的 `fields` 为四帧 SI 速度和压力，`geometry` 为流体掩码与归一化有符号距离。文件同时声明轴序、单位、网格间距、观测时刻和起报时可用的工况。输出 `fields` 的形状为 `[10,4,64,96,192]`，通道顺序为 `u,v,w,p`。每帧附带物理时间。[完整输入示例](/root/autodl-tmp/model/g3_fullflow_v1/forecast/four_frame_history.npz) · [G13 十帧预测](/root/autodl-tmp/model/g13_forecast_lock/forecast/re500k_after_record_h10.npz)
+
+复现 G3 的生成式模型时，使用 `--model "$g3/fm/forecaster.pt"` 和与它配套的 `--cache-manifest /root/autodl-tmp/model/g2_tenstep_v1/head_a/cache/cache_manifest.json`，并加 `--flow-matching`。默认输出 16 个成员解码后 SI 场的均值，加 `--member-seed 9100` 可导出单成员。[历史预测与测试](docs/FlowWorld3D_Future_State_Forecast.md)
+
+确定性 Clean/Query 支持用 `--increment-factor` 覆盖检查点里的系数。学习到的变化率仍乘以无量纲步长，六维统计量由原预测头计算。旧检查点的默认系数为 1，输出 NPZ 中的 `increment_factor` 记录实际取值。训练时可用 `flow3d.cli.forecast run --model clean-query --increment-factor 0.75` 选择同一规则。[架构图 V1.3.4](docs/FlowWorld3D_V1_3_4_技术路线修订版.drawio)
+
+要比较 G14 的物理场混合读出，在上面的确定性预测命令中加入 `--si-model-weight 0.5`。对于第 `h` 个采样间隔，先从最后两帧原始观测计算 `L = x[t] + h * (x[t] - x[t-1])`，再在流体格点输出 `L + w * (F - L)`。参数 `w` 是模型场 `F` 的占比，0 给出两帧外推，1 给出模型场。省略参数时沿用 G13 直接解码。该选项对四个 SI 通道使用同一权重，输出文件记录 `si_model_weight`。如果同时启用首层残差修正，先修正模型场再混合。开发集的五组固定权重可用[混合评估脚本](scripts/evaluate_g13_si_blend.py)重放。[分工况结果](/root/autodl-tmp/model/g14_si_blend/summary.md)
+
+G14 在 Re=4 万的全部 27 个二十步开发起点上，25% 模型权重的全场速度和压力 RMSE 均低于纯模型及纯外推，首层速度仍以纯外推更准。Re=50 万在十步和二十步的两项全场平均误差均以纯模型最低。当前两个开发 Re 各有一条独立求解轨迹。后续采集优先补同一 Re 的不同初值，先按求解祖先划分数据，再取时间窗。比较跨工况结果时，除原生十步和二十步外，还应同时对齐历史跨度及目标时距（对流时间单位 CTU）。[两工况原始历史入口复验](/root/autodl-tmp/model/g14_si_blend/cli_replay/verification.json)
+
+另用 Stage 2 原训练轨迹（Re=30 万、300 万）拟合按四帧变化幅度、曲率及目标时距选权重的模型。它在开发集全部 128 个起点与时距组合上都给出纯 G13；Re=4 万的全部 64 个组合均有特征超出训练范围。预测入口仅提供显式固定权重。[历史自适应权重实验](/root/autodl-tmp/model/g14_si_blend/history_gate/summary.md)
+
+本机 G10 已从同一 G9 时序检查点分别续训两步与四步监督。两个开发工况使用原步长自由滚动 20 步时，四步组的等权平均压力误差为 27.49 Pa，两步组为 28.64 Pa。两步组的全场速度误差为 0.10165 m/s，四步组为 0.10959 m/s。Re=10 万保留给后续盲测。[逐工况结果与权重](/root/autodl-tmp/model/g10_mode_res_increment/summary.md)
+
+要复现 G11 的近壁读出实验，可在原始 SI 历史预测命令中加入 `--origin-residual shell-velocity`。预测器在每个未来时刻，将起报观测与同帧重构的速度差加到首层流体格点。默认采用恒定权重，`--residual-half-life-s` 可指定物理半衰期（秒）。G11 评估同时记录首层速度误差和首层到相邻流体格点的速度差误差。[G11 实测与训练权重](/root/autodl-tmp/model/g11_near_wall_readout/summary.md)
+
+G14 近壁配对训练从同一 G10 检查点续训 Stage 2。两组均使用 G11 的首层速度监督，实验组额外拟合相邻两层流体格点的三分量速度差（外层减内层）。每组续训 86 次，使用原批量 2，22 次辅助更新，对照组和实验组接收相同的样本与噪声。两次配对均显示，在 Re=50 万的二十步预测中，第 1→2 层速度差误差降低约 2.2%，第 2→3 层升高约 3.3%。该损失保留为实验选项。[配对训练与评分脚本](scripts/compare_stage2_wall_gradient.py) · [两次训练与分层验证](/root/autodl-tmp/model/g14_wall_gradient/summary.md)
+
+新观测文件可用 `numpy.savez_compressed` 写入下表中的数组。各帧沿用同一网格，时间从早到晚排列。
+
+| NPZ 键 | 输入约定 |
+| --- | --- |
+| `fields`, `axis_order`, `channels`, `units` | FP32 数组 `[4,4,64,96,192]`，轴序字符串 `T,C,Z,Y,X`，通道 `["u","v","w","p"]`，单位 `["m/s","m/s","m/s","Pa"]`。流体格点须有限。 |
+| `geometry`, `geometry_channels`, `spacing_zyx_m` | FP32 数组 `[2,64,96,192]`，通道 `["fluid_mask","sdf_over_d"]`。掩码中 1 表示流体，SDF/D 在流体中非负、固体中非正。三个浮点间距按 `dz,dy,dx` 计，单位为米。 |
+| `trajectory_id`, `step_indices`, `time_physical_s`, `time_nondim_ctu` | 单个轨迹名、四个等间隔有符号整型求解步、四个以秒计的时刻、四个对流时刻。最后一帧为起报时刻。 |
+| `conditions_json` | 标量 JSON 字符串。`known_mask` 和 `valid_mask` 显式标注 `reynolds_number,u0_m_s,diameter_m,viscosity_m2_s,dt_phys_s,dt_ctu,text_prompt,action_schedule` 各项的布尔状态。直径及采样周期须已知。CTU 步长可由物理步长、速度与直径计算。动作如启用，须提供起报时已发布的外源计划、时刻、通道与单位。 |
+
 ## 设计与研发文档
 
+### 用真实 CFD 走一遍完整架构
+
+[V1.3.5 架构图](docs/FlowWorld3D_V1_3_5_技术路线修订版.drawio) 第四页给出两条物理监督路径。联合训练将同帧拟能和径向能谱的误差反传给 probe 与编码器；独立读出实验只训练 probe，用于检查冻结 A854 的表征。更换编码器时，程序重新导出配套缓存，训练匹配的时序模型。使用该探针的预测可加 `--latent-probe`；再加 `--latent-only` 即跳过 SI 解码，输出预测的六维统计量、无量纲拟能与 16 档对数能谱。集合输出逐成员保留这些指标。
+
+执行依据是用户确认的 [V1.3.2 两页原图](docs/FlowWorld3D_V1_3_2_技术路线修订版.drawio)。单卡入口按原图的连线核对 V1.3.5，另外列出后者补充的 G13 和 G15 实验。冻结的 Head-B 使用自身编码的潜变量和配套 FM 权重，在 Re=4 万、50 万两条公开开发轨迹上评估重构、独立探针和自由预测。输出中的 `summary.md` 汇总实测，`dataflow.json` 记录每条连线的图纸出处与证据。动作接口用人工计划检查方向、幅值、频率与发布时间，物理响应还需成对 CFD。[运行程序](scripts/run_flow3d_architecture_pipeline.py)
+
+单独复核圆柱侧壁通量时，可直接使用冻结权重和已有预测。下面的命令读取 G16 在 Re=4 万的四帧历史，将后续两个预测及末帧保持预报与各自目标步的 CFD 配对。在最后一个目标步，程序还用同帧潜变量和统计量 `b` 重构物理场，单独检查 Stage 1 的读出。CFD 导出的是格心速度。程序从流体一侧重建壁面法向速度，积分得到有符号净通量和绝对通量（m³/s），并计算与 CFD 的局部法向速度 RMSE（m/s）。法向从固体指向流体，积分范围为采样高度内的圆柱侧壁。结果写入新目录。[冻结预测评分入口](scripts/check_cylinder_wall_flux.py)
+
+```bash
+archive=/root/autodl-tmp/model
+scores=$(mktemp -d "$archive/wall-score-XXXXXX")
+.venv/bin/python scripts/check_cylinder_wall_flux.py \
+  --archive-root "$archive" --candidates "$archive/g16_stage1_training_contract/candidates" \
+  --output "$scores/verification.json"
+```
+
+要定位 Stage 1 的近壁误差，下面的只读诊断对 Re=4 万、50 万两条开发轨迹各重构 50 帧。每帧使用观测的六维统计量，同时把真实归一化 CFD 直接送入同一物理读出，核对单位恢复。报告保留首层流体格心的法向误差、流体侧外推的壁面通量，以及 Curl、标量势梯度、学习均值和同帧速度均值的分项结果。逐项移除时沿用同一组冻结权重。每个工况的 50 个连续时刻来自同一条轨迹。[同帧归因入口](scripts/check_stage1_wall_attribution.py)
+
+```bash
+archive=/root/autodl-tmp/model
+scores=$(mktemp -d "$archive/stage1-wall-XXXXXX")
+OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
+  .venv/bin/python scripts/check_stage1_wall_attribution.py \
+  --archive-root "$archive" --candidates "$archive/g16_stage1_training_contract/candidates" \
+  --device cuda:0 --output "$scores/verification.json"
+```
+
+完整架构流程包含训练，可在计划重新训练时运行。
+
+```bash
+archive=/root/autodl-tmp/model
+run_dir=$(mktemp -d "$archive/g15-run-XXXXXX")
+OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
+  .venv/bin/python scripts/run_flow3d_architecture_pipeline.py \
+  --archive-root "$archive" --output "$run_dir" \
+  --clip-weights "$archive/g15_architecture_pipeline/candidates/clip/ViT-B-32.pt"
+```
+
+候选 Head-B 的单帧连通性检查通过正式 Stage 1 训练器计算损失。训练检查点保存本次实际使用的精度、全局批量、AdamW 参数、训练帧和随机状态。`candidates/verification.json` 的 `codec.train_metrics` 保存训练损失各分量，`codec.resume_verification` 保存下一步恢复核对结果。若要在同一训练帧上续训一轮并重新生成配套缓存和 FM 权重，使用下列命令，`run_dir` 指向上面的运行目录。
+
+```bash
+resume_dir=$(mktemp -d "$archive/head-b-resume-XXXXXX")
+OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
+  .venv/bin/python scripts/check_candidate_flow_pipeline.py \
+  --archive-root "$archive" --output "$resume_dir" \
+  --resume-codec "$run_dir/candidates/g15_candidate_head_b_epoch_000001_step_000000001.pt" \
+  --clip-weights "$archive/g15_architecture_pipeline/candidates/clip/ViT-B-32.pt"
+```
+
+正式 Stage 1 配置通过 `probe.enabled: true` 启用监督，`probe.loss_weight` 同时加权拟能的 log1p MSE 与 16 档 log10 能谱的 MSE。现有 G13 的 A854 权重继续作为历史基线。候选 FM 可选 `--candidate-conditions`，使用逐帧五个条件 token、对流时钟和条件化的统计量预测头。已缓存文本向量随权重保存；首次编码新文本时，`FLOW3D_CLIP_WEIGHTS` 指向同一 ViT-B/32 文件。重建虚拟环境后，可用 `uv pip install --python .venv/bin/python 'clip @ git+https://github.com/openai/CLIP.git@d05afc436d78f1c48dc0dbf8e5980a9d471f35f6'` 安装本次复验所用的可选文本编码器。
+
+### 按原图比较四种冻结表征
+
+V1.3.2 的表征选择实验比较 GroupNorm／无仿射 RMSNorm 与 Head-A／纯 Curl 的四种组合。四组共享初始骨干、probe、读出卷积核、训练帧顺序与优化器设置。程序先实测共同批量，再依次训练、重新导出各自的潜变量、训练配套条件 FM，在两个公开开发祖先的相同起点对比重构、H10 自由预测和独立 probe。实验目录中的 `protocol.json` 在选模之前登记，`comparison.json` 绑定证据文件，`summary.md` 按工况列出 SI 误差。[同预算实验入口](scripts/run_matched_architecture.py)
+
+```bash
+archive=/root/autodl-tmp/model
+OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
+  .venv/bin/python scripts/run_matched_architecture.py \
+  --archive-root "$archive" --run-dir "$archive/g17_matched_architecture" \
+  --clip-weights "$archive/g15_architecture_pipeline/candidates/clip/ViT-B-32.pt"
+```
+
+### 同预算比较纯 Curl 与扩展 Head-B
+
+`--comparison head-b` 为两种 Head-B 单独登记对照。两组都使用无仿射 RMSNorm，共享骨干、probe、矢量势和压力的初值。扩展组额外学习标量势梯度和均匀速度分量，这两项初始输出为零。准备阶段在三条 Stage 1 训练轨迹上各取一个登记帧，核对两组的初始读出、两项 probe 监督和扩展分支的梯度。
+
+```bash
+archive=/root/autodl-tmp/model
+run_dir="$archive/g20_matched_head_pair"
+.venv/bin/python scripts/run_matched_architecture.py --comparison head-b \
+  --archive-root "$archive" --run-dir "$run_dir" --prepare-only
+```
+
+正式运行会实测两组的共同批量。每组训练 60 轮 Stage 1，冻结最后一轮并单独导出缓存，再训练 6 轮条件 FM。两条公开开发轨迹各评估全部 50 帧重构及三个起点的十步预测，同时比较全场速度、压力、第一层流体速度与圆柱壁面法向速度误差。首个起点继续滚动至 H20 和 H45。各组评分同时记录 CFD、预测与末帧保持的净通量和绝对通量。[开发集评分](scripts/evaluate_matched_stage1.py)
+
+```bash
+OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
+  .venv/bin/python scripts/run_matched_architecture.py --comparison head-b \
+  --archive-root "$archive" --run-dir "$run_dir" \
+  --clip-weights "$archive/g15_architecture_pipeline/candidates/clip/ViT-B-32.pt"
+```
+
+结果写入 `comparison.json` 和 `summary.md`。使用同一运行目录和 `--verify-existing` 可以只复核已有结果。Re=10 万按原登记留给后续盲测。
+
+### 其他设计文档
+
+- [G43 短程可微回填实验设计](docs/Flow3D_G43_短程可微回填实验设计.md) 记录 Stage 2 的三组梯度对照、配对窗口和百步验收方法。[实验结果](docs/Flow3D_G43_短程可微回填实验结果.md) 给出两步与百步误差、尾流相位和潜场与背景量的端点替换结果。
 - **[FlowWorld-3D V1.3 工程设计文档](docs/FlowWorld3D_V1_Development_Design.md)**：总体架构、数学/物理隐患修正、张量契约、目录规划与 R1–R5 验收门槛。
 - **[R1 / G0 AI Coding 提示词（已完成）](docs/FlowWorld3D_AI_Coding_R1_Prompt.md)**：首轮数据底座、物理算子与 G0 探针任务规范。
 - [R2 / G1 结构任务与验收](docs/FlowWorld3D_AI_Coding_R2_Prompt.md)
@@ -67,6 +196,25 @@ python -m pytest tests -q
 ```
 
 其中 `.[all]` 包含 PyTorch、HDF5、YAML、pytest、Matplotlib 和 TensorBoard。也可按需单独安装 `.[torch]`、`.[data]`、`.[dev]` 或 `.[tensorboard]`。
+
+### 后续训练复用 Blackwell 模板
+
+在本机新开 Stage 1 Head-A 实验时，可直接使用[完整训练模板](configs/flow3d/stage1.blackwell.yaml)。在 64×96×192 网格、三条轨迹预载入内存的测试中，单卡 BF16、全局批量 24、16 个 CPU 线程、0 个加载子进程达到 20.49 帧/秒，峰值显存 83.6 GiB。批量 15 的实测吞吐为 20.18 帧/秒，峰值显存 52.7 GiB。
+
+在仓库根目录执行，`DATASET_DIR` 指向本次经核验的 HDF5 数据目录，`RUN_DIR` 指向本次实验独立的输出目录。
+
+```bash
+OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
+  .venv/bin/python scripts/train_stage1_flow3d.py \
+  --config configs/flow3d/stage1.blackwell.yaml \
+  --dataset-dir "${DATASET_DIR:?请指定本次数据目录}" --save-dir "${RUN_DIR:?请指定本次输出目录}"
+```
+
+如果新任务已有模型与训练配置，将上面的 `--config` 一行换为 `--config "$TASK_CONFIG" --runtime-profile configs/flow3d/stage1.blackwell.yaml`。这样可以保留任务自己的模型、损失和学习率。续训时按检查点指定全局批量，例如原五卡实验使用 `--batch-size 5`。其他模型、网格或硬件上的吞吐需用对应任务实测。
+
+在本项目数据集及其镜像上，Stage 1 默认读取 Re=20 万、35 万、100 万三条登记轨迹，按同轨时间段划分训练和内部验证。若只用其中一部分，可通过 `--eligible-files` 指定对应文件。入口在加载流场前核对求解祖先和文件 SHA-256；Re=4 万、50 万用于独立开发验证，Re=10 万保留盲测。[Stage 1 数据登记](src/flow3d/data/stage1_sources.json)
+
+网格按 `(dz, dy, dx)` 填写。`grid.spacing_zyx_m` 是米制间距，`grid.spacing_zyx` 是除以圆柱直径后的无量纲间距。只填米制间距时，模型按 `grid.cylinder_diameter_m` 换算；两者都填时会校验一致性。Curl 和潜空间 probe 使用无量纲间距，SI 散度诊断使用米制间距。同一批次的样本必须在两套单位下各轴间距都一致。
 
 ### 用 TensorBoard 查看 Stage 1 训练
 

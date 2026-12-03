@@ -1,0 +1,195 @@
+schema: flow3d.g43.rollout-design.v1
+purpose: paired short-rollout fine-tuning of the frozen-codec G41 conditional FM forecaster
+status: design_and_zero_update_preflight
+sources:
+  forecaster:
+    path: /root/autodl-tmp/model/g41_full_trajectory/paired/training/update270/forecaster.pt
+    sha256: 3afac304f17cf7943939a9bf3ae9da16601d8c58ede8ac6892dcffa8260e0c1d
+  optimizer:
+    path: /root/autodl-tmp/model/g41_full_trajectory/paired/training/update270/optimizer.pt
+    sha256: fe6133deb112ab402ce715f248bdb8a3da7b5f4425f6cb12c74eeb56ea10b142
+  codec:
+    path: /root/autodl-tmp/model/g41_full_trajectory/paired/codec/dcae3d_rms_b_frozen_epoch_000060_step_000000240.pt
+    sha256: d7fe5914afa2f256cd1a062931cb07c4896fb53231ad6ffa467f0077a7764ebf
+  pressure_head:
+    path: /root/autodl-tmp/model/flow3d_diagnosis_20261202/stage1/p_proj_g41_full.pt
+    sha256: 30a7a905ce2c8be5149f8cd9bd565eb31d61134650dd041a8b9db24f9ca73fe7
+  schedule:
+    path: /root/autodl-tmp/model/g41_full_trajectory/stage2/schedule.json
+    sha256: 5c38d7ad73dcecf16f7c8b06f33eaf7f87c3075359f562aed0c09d729059cb80
+  segments:
+    path: /root/autodl-tmp/model/g41_full_trajectory/stage2/normalized/segments.json
+    sha256: 0e2979a24032223be51aa27bd9a293b2de756e10cf74cf1f7c5c402614ce7034
+  train_latents:
+    path: /root/autodl-tmp/model/g41_full_trajectory/paired/train_latents/manifest.json
+    sha256: 60e4db4ed6092bbd433eecc2beee0cc4b9eb371952e92c272a6b5c3c0c5a95b8
+  re300k_frames_manifest:
+    path: /root/autodl-tmp/model/g21_training_period_diagnostic/sources/manifest.json
+    sha256: ec92459d1f4cd616350e20fc6807e4ad7a22a24f3ba22f8ebbffd7bf82e55535
+  re300k_attributes_h5:
+    path: /root/autodl-tmp/datasets/world_model/re300k_wm_50steps.h5
+    sha256: 66f3e7dda0c9311aa4ac1a53b94f7099c1a80e5b83da22c42fec669417cfa855
+  re3m_full_h5:
+    path: /root/autodl-tmp/datasets/world_model/re3m_wm_full_trajectory.h5
+    sha256: 394495a4155f5ee0cb11c5a625cc08482093ebc9be7851c6dac9e9f32b914e0f
+  development_archive:
+    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/eval/summary.json
+    sha256: 0a879ecd31a4490c2de028a2da58d9b2ce972ad27bdc297074aa8f0529142f44
+  calibrated_pressure_archive:
+    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/audit/calibration270.json
+    sha256: d27fd7f200bfc0422081d1d20df2f0b33e9ad1458d3af9f002ad263d2bbbf813
+  phase_protocol:
+    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/phase/protocol.md
+    sha256: c1bd9fa69c4119490a6e91c8bfd30d60990629d4fd1a00982fe1af567633602c
+  phase_archive:
+    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/phase/results.json
+    sha256: ae8bfe4ba1b0ea2da21c0752c356e658788edec36993d5c4d3133fe6af90e3f6
+  probability_archive:
+    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/audit/ensemble_scores.json
+    sha256: c6dfe73b4c591da58f098b12ef34e0d5eb9d02ec284898fc930d7fff0b38670c
+
+schedule:
+  # Each original G41 window is [slot, zero-based start within the slot, one-based native issue step].
+  # Keep complete batches, preserve original order and retain both original RNG seeds per batch.
+  history_frames: 4
+  required_horizon_all_arms: 4
+  eligibility: "segment.step_indices[start:start+8] == list(range(issue-3, issue+5)) for every window"
+  whole_archive_invalid_batches_1based: [136, 294, 725, 853, 905, 920]
+  digest_encoding: "sha256(json.dumps(batches,sort_keys=True,separators=(',',':')).encode('utf-8'))"
+  phase1:
+    first_archive_batch_1based: 271
+    last_archive_batch_1based: 541
+    omitted_archive_batches_1based: [294]
+    updates: 270
+    distinct_origins: 540
+    exposures_per_slot: [3, 3, 534]
+    batch_digest: b76eaf91162449e440ae09672c4bca6810b97b6b8252973f4581b89c600e565d
+  phase2:
+    first_archive_batch_1based: 542
+    last_archive_batch_1based: 812
+    omitted_archive_batches_1based: [725]
+    updates: 270
+    distinct_origins: 540
+    exposures_per_slot: [2, 1, 537]
+    batch_digest: a8617e066ebb4d2a460b245c0ba95fbe97e3154e6ad9fad8f74387399782a45d
+
+training_data:
+  slots:
+    - {slot: 0, case: re300k, period: early, native_first: 111, native_last: 148}
+    - {slot: 1, case: re300k, period: tail, native_first: 1203, native_last: 1240}
+    - {slot: 2, case: re3m, period: full, native_first: 1, native_last: 2001}
+  split: train
+  protected_blind_case: re100k
+  truth_alignment:
+    re300k: Match slot, registered native step and its per-frame hash in re300k_frames_manifest. Use its six original native channels and the matched HDF5 physical attributes.
+    re3m: Index the full HDF5 only after checking step_indices[index] == issue+lead and physical time against the slot.
+    conversion: Use convert_h5_6channel_to_field_and_geometry with sdf_clip 8 and denormalize_star_to_si with source u0_m_s, density_kg_m3 and p_inf_pa. Verify geometry against the frozen slot, use its fluid mask.
+  inference_inputs: Four cached history z and b, known static conditions and the physical issue clock. All slots have an empty action schedule.
+  supervision_only: Future z and b for FM and background labels, future native CFD physical field for the terminal loss and evaluation.
+
+fine_tuning:
+  parent_update: 270
+  seed: 42
+  restore: identical_forecaster_and_all_67_adamw_slots_at_step_270_for_A_B_C
+  train_only: G41_conditional_FM_including_background_head
+  precision: BF16_model_autocast_FP32_rollout_and_losses
+  cpu_threads: 16
+  global_batch: 2
+  gradient_clip_norm: 1.0
+  learning_rate: 2.0e-5
+  weight_decay: 0.001
+  context_noise: 0.01
+  source_sigma: 0.05
+  nfe_per_physical_step: 4
+  integrator: Euler
+  train_secant: true
+  inference_secant: false
+  history_clock_cap: 2
+  target_time: true_native_lead
+  common_noises:
+    batch_k: original_archive_batch_1based_minus_one
+    supervised_seed: "43 + 2 * batch_k"
+    rollout_seed: "44 + 2 * batch_k"
+  cfm_target: stop_gradient_on_target_tangent
+  base_loss: mean_of_leads_1_and_K_CFM_velocity_MSE_plus_mean_of_leads_1_and_K_issue_normalized_six_background_MSE
+  terminal_field_loss:
+    predicted: free_sample_of_z_K_and_predicted_b_K_decoded_to_SI_with_frozen_calibrated_head
+    target: CFD_SI_at_issue_plus_K
+    weight: 1.0
+    fluid_mask: fluid_cells_only
+    issue_scales: fixed_last_observed_sigma_uvw_and_sigma_p_per_example
+    velocity: per_example_mean_over_three_velocity_components_and_fluid_cells_of_squared_issue_scaled_error
+    pressure: per_example_mean_over_fluid_cells_of_squared_issue_scaled_pressure_error
+    reduction: batch_mean_of_0.5_velocity_plus_0.5_pressure
+  arms:
+    A: {K: 2, terminal_field_loss: false, cross_step_gradients: false}
+    B: {K: 2, terminal_field_loss: true, cross_step_gradients: false}
+    C: {K: 2, terminal_field_loss: true, cross_step_gradients: true}
+  phase2:
+    fork: phase1_C_same_final_weights_and_optimizer_at_step_540
+    short_control: {K: 2, cross_step_gradients: true, terminal_field_loss: true}
+    long_candidate: {K: 4, cross_step_gradients: true, terminal_field_loss: true}
+    supervised_leads: [1, K]
+    terminal_field_lead: K
+    final_optimizer_step: 810
+  reporting: Log updates, distinct windows, NFE, peak allocated GPU bytes and elapsed seconds separately.
+
+development:
+  origins: {re40k: [752, 776, 801], re500k: [1052, 1076, 1101]}
+  native_leads: [1, 10, 45, 100]
+  equal_physical_lead: {ctu: 0.7926, re40k_steps: 30, re500k_steps: 8}
+  history: four_consecutive_observed_frames_through_issue
+  fm_member_seeds_inclusive: [9100, 9115]
+  readout: same_calibrated_pressure_projection_for_all_arms_and_for_same_frame_oracle
+  score_order: Decode each member to SI, compute the mean physical field and pointwise RMSE. Report empirical distribution scores for all 16 members separately.
+  baselines:
+    - last_observed_CFD
+    - "last + 2 * (1 - 0.5**lead) * (last - previous)"
+    - calibrated_same_frame_reconstruction
+    - teacher_history_immediately_before_the_same_H100_target
+    - frozen_G41_update270
+  metrics:
+    - domain_velocity_vector_RMSE_m_s
+    - pressure_RMSE_Pa
+    - first_fluid_shell_velocity_vector_RMSE_m_s
+    - cylinder_side_wall_normal_velocity_RMSE_m_s
+    - latent_increment_RMS_and_cosine_against_true_encoded_target
+    - background_sigma_uvw_relative_error_and_decrease_recall
+    - fluid_mean_specific_kinetic_energy_against_time_matched_CFD
+    - wake_v_waveform_and_phase
+    - pressure_CRPS_and_three_component_velocity_energy_score
+  aggregation: Pool squared SI RMSE across the three origins per case with equal weight, then take the square root. Report each origin; windows within a case overlap.
+  phase:
+    probe_zyx: [32, 48, 67]
+    velocity_component: v
+    case_for_phase_gate: re500k
+    reference: fixed_G42_pre_issue_shedding_frequency
+    identifiable_when: G42 criteria require >=2 cycles, truth and forecast harmonic incremental explained fraction >=0.5, forecast amplitude / true amplitude >=0.1.
+    aligned_when: identifiable_and_absolute_wrapped_phase_difference_at_most_45_degrees
+  historical_H100_G41_update270:
+    re500k: {raw_pressure_pa: 123.11302468299974, calibrated_pressure_pa: 87.3094787257986, damped_pressure_pa: 40.988951640346734, hold_pressure_pa: 45.63960628801591, phase_identifiable_of_three: 0}
+    re40k: {raw_pressure_pa: 1.638442189079222, calibrated_pressure_pa: 1.41278024004741, wall_normal_velocity_m_s: 0.0477512099881865}
+    hold_wall_and_full_velocity_metrics: development_archive
+    calibration_note: Historical native velocity and calibrated velocity match exactly; calibrated pressure scores above apply only to these six H100 origins.
+  gates:
+    find_endpoint_effect: compare_B_to_A_at_step_540
+    find_cross_step_effect: compare_C_to_B_at_step_540
+    permit_K4:
+      reference: phase1_B
+      candidate: phase1_C
+      same_optimizer_step: 540
+      all:
+        - strictly_lower_re500k_H100_calibrated_pressure_RMSE
+        - no_higher_re40k_H100_wall_normal_velocity_RMSE
+        - no_fewer_re500k_identifiable_origins
+    final_development_target:
+      pressure_re500k_H100_pa_strictly_below: 40.988951640346734
+      min_re500k_identifiable_and_aligned_origins_out_of_three: 2
+      re40k_H100_wall_normal_guard: phase1_candidate_at_most_same_budget_A_or_phase2_long_at_most_same_budget_short_control
+      report_all_other_metrics_and_origin_level_failures: true
+    scope: Proposed development criteria for one training seed and two development ancestors. Re100k remains reserved.
+  later_single_factor_branches:
+    low_NFE: Keep the winning K and train/eval solver settings explicit; compare NFE 4 against 2 before testing 1.
+    background_bias: Compare signed issue-scaled group residuals at fixed Re and lead; validate decrease recall and mean specific kinetic energy against native SI CFD.
+    spectrum: Compare masked windowed velocity spectra of decoded members using a common physical scale and a differentiable prediction FFT. Retain wake phase and waveform checks.
+    probability: Same history and two independent noise streams; fair pressure CRPS and velocity energy score in SI with fixed loss scaling. Retain historical empirical M16 metrics and report M16 fair estimates alongside.

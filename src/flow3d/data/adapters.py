@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from flow3d.contracts import Flow3DBatch, Flow3DConditions, PhysicsContractError, SampleProvenance
+from flow3d.contracts import ACTION_DESCRIPTOR_KEYS, Flow3DBatch, Flow3DConditions, PhysicsContractError, SampleProvenance
 from flow3d.physics.boundary import evaluate_cylinder_boundary_conditions
 from flow3d.data.interventions import HISTORY_FRAMES, paired_branch_report, validated_intervention
 from flow3d.data.normalization import Flow3DNormalizer, si_roundtrip_diagnostics
@@ -629,6 +629,7 @@ def _inspect_h5(
                 "action_unit": intervention["unit"],
                 "action_times_s": ts.tolist(),
                 "action_known_at_time_s": intervention["known_at_time_s"],
+                **{key: intervention[key] for key in ACTION_DESCRIPTOR_KEYS if key in intervention},
             }
             for key in ("boundary_condition_id", "pressure_gauge"):
                 label = row.get(key)
@@ -644,8 +645,15 @@ def _inspect_h5(
                 *(f["coordinates"][k][:] for k in ("z_span_m", "y_cross_m", "x_stream_m")),
             ):
                 digest.update(np.ascontiguousarray(values, dtype="<f8"))
+        geometry_id = row.get("geometry_id", f"cylinder_3d_D{diameter:g}m".replace(".", "p"))
+        has_boundary = isinstance(boundary_id, str) and bool(boundary_id.strip()) and boundary_id != SampleProvenance.boundary_condition_id
+        condition_mask.update(density_kg_m3=True, geometry_id=True, boundary_condition_id=has_boundary,
+                              text_prompt=True, action_schedule=intervention is not None)
         cond = Flow3DConditions(
             action_schedule=actions,
+            density_kg_m3=density,
+            geometry_id=geometry_id,
+            boundary_condition_id=boundary_id if has_boundary else None,
             extra_metadata=action_metadata,
             known_mask=condition_mask.copy(),
             valid_mask=condition_mask,
@@ -684,7 +692,9 @@ def _inspect_h5(
                 si = denormalize_star_to_si(frame, speed, density, gauge)
                 si[:, ~valid] = 0.0
                 if i == 0:
-                    first_roi = evaluate_cylinder_boundary_conditions(si, geom[0], geom[1], tuple(spacing)).to_dict()
+                    first_roi = evaluate_cylinder_boundary_conditions(
+                        si, geom[0], geom[1], tuple(spacing), cylinder_diameter_m=diameter
+                    ).to_dict()
                 if check_roundtrip:
                     normalized, frame_stats = normalizer.normalize_frame(si, valid)
                     restored = normalizer.denormalize_frame(normalized, frame_stats, valid)
@@ -738,7 +748,7 @@ def _inspect_h5(
             case_id=row["case_id"],
             ancestor_id=ancestor,
             trajectory_id=path.stem,
-            geometry_id=row.get("geometry_id", f"cylinder_3d_D{diameter:g}m".replace(".", "p")),
+            geometry_id=geometry_id,
             segment_id="seg_0",
             time_idx=int(step),
             time_phys_s=float(t),

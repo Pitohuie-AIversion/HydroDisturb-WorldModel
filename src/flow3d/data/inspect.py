@@ -53,7 +53,9 @@ def inspect_single_source(path: str | Path, *, expected_sha256: str | None = Non
         div_field = div_h(f0[0], f0[1], f0[2], batch.spacing, mask=fluid_mask)
         stencil_valid = build_full_3d_stencil_mask(fluid_mask) > 0.5
         all_fluid = fluid_mask > 0.5
-        bc_diag = evaluate_cylinder_boundary_conditions(f0, fluid_mask, sdf_over_d, batch.spacing)
+        bc_diag = evaluate_cylinder_boundary_conditions(
+            f0, fluid_mask, sdf_over_d, batch.spacing, cylinder_diameter_m=batch.conditions[0].diameter_m
+        )
         summary["stencil_valid_fluid_cells"] = int(stencil_valid.sum())
         summary["physical_divergence_rms_s_inv"] = (
             float(np.sqrt(np.mean(div_field[stencil_valid] ** 2))) if stencil_valid.any() else None

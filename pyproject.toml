@@ -19,6 +19,9 @@ all = ["torch>=2.5.1,<2.9.0", "h5py>=3.14", "pyyaml>=6.0", "pytest>=8", "matplot
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"flow3d.data" = ["stage1_sources.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

@@ -226,7 +226,9 @@ def _evaluate_model_on_dataset(
             gt_phys = item["phys_field"].numpy().astype(np.float64)
             geom_np = item["geometry"].numpy().astype(np.float64)
 
-            m = evaluate_stage1_frame_si(pred_phys, gt_phys, geom_np, sp_m)
+            m = evaluate_stage1_frame_si(
+                pred_phys, gt_phys, geom_np, sp_m, cylinder_diameter_m=item.get("cylinder_diameter_m")
+            )
             fluid = geom[0, 0] > 0.5
             norm_error = out["norm_fields"][0, :, fluid].double() - norm_f[0, :, fluid].double()
             sse = norm_error.square().sum(dim=1)

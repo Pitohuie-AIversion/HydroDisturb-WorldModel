@@ -1,0 +1,33 @@
+schema: flow3d.g44.stage2-feedback.v1
+reference: configs/flow3d/g43_rollout_design.yaml
+reference_sha256: 8a65ea3af0a6524b0ff48e417e64b5648c58c222ebc4bccd548d1c4582dca4be
+output: /root/autodl-tmp/model/g44_stage2_feedback
+controls: {A_on: G43/A/update540, B_on: G43/B/update540}
+new_arms:
+  A_off: {history_secant_training: false, objective: A, sampling: g43_matched}
+  B_off: {history_secant_training: false, objective: B, sampling: g43_matched}
+  B_balanced: {history_secant_training: false, objective: B, sampling: re_and_time}
+common: {parent_update: 270, final_update: 540, seed: 42, history: 4, horizon: 2, nfe: 4, batch: 2, history_secant_inference: false}
+balanced_sampling:
+  rng: numpy_PCG64
+  seed: 4401
+  exposures_by_slot: [135, 135, 270]
+  equal_duration_bins_per_segment: 5
+  re300k_eligible_pool: all_windows_with_four_history_and_four_future_frames
+  re3m_eligible_pool: eligible_re3m_windows_in_matched_g43_phase1
+  batch: one_re300k_and_one_re3m_window_with_balanced_member_positions
+  temporal_coordinate: measured_issue_time_nondim_ctu_within_segment
+  balance_within_bin: shuffle_without_replacement_and_repeat_only_after_bin_exhausted
+intervention:
+  model: G43/B/update540
+  leads: [2, 10, 45]
+  replace: [latest_z_only, latest_b_only]
+  control: original_G43_B_unmodified
+  endpoint: H100
+  future_information: one_oracle_at_scheduled_lead_for_diagnostics_only
+development:
+  histories: {re40k: [752, 776, 801], re500k: [1052, 1076, 1101]}
+  seeds_inclusive: [9100, 9115]
+  acceptance: {re500k_pressure_pa_strictly_below: 40.988951640346734, min_re500k_aligned_and_identifiable: 2, re40k_wall_guard: g43_A_update540}
+  additional_wall_comparison: A_off
+  protected_blind: re100k
