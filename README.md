@@ -161,6 +161,10 @@ OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
 
 - [G43 短程可微回填实验设计](docs/Flow3D_G43_短程可微回填实验设计.md) 记录 Stage 2 的三组梯度对照、配对窗口和百步验收方法。[实验结果](docs/Flow3D_G43_短程可微回填实验结果.md) 给出两步与百步误差、尾流相位和潜场与背景量的端点替换结果。
 - [G44 回填与采样对照](docs/Flow3D_G44_Stage2回填与采样对照.md) 比较训练时开关历史增量直通、中途换入真实潜场或背景量，以及按工况和物理时间分层采样后的百步表现。
+- [G45 速度尺度梯度对照](docs/Flow3D_G45_速度尺度梯度对照.md) 检验物理场损失对预测速度尺度的直接梯度，记录尺度涨跌、百步压力和速度、尾流相位及逐成员的尺度交换结果。
+- [G46 潜场更新与速度波动放大](docs/Flow3D_G46_潜场更新与速度波动放大.md) 追踪第 10 至 45 步的速度场，比较源噪声、Flow Matching 更新和四帧历史回填对波动幅值与空间方向的影响。
+- [G47 四次 Euler 求值的方向](docs/Flow3D_G47_Euler四次求值方向对照.md) 对比同一含噪源在自由积分路径与目标直线上的四次网络输出，并在原始训练批次复核第一次回填后的方向变化。
+- [G48 H2 起点速度监督](docs/Flow3D_G48_H2起点速度监督.md) 比较同预算训练后 H2 的历史纠偏能力，以及两个开发工况的第 45、100 步速度、压力和尾流相位。
 - **[FlowWorld-3D V1.3 工程设计文档](docs/FlowWorld3D_V1_Development_Design.md)**：总体架构、数学/物理隐患修正、张量契约、目录规划与 R1–R5 验收门槛。
 - **[R1 / G0 AI Coding 提示词（已完成）](docs/FlowWorld3D_AI_Coding_R1_Prompt.md)**：首轮数据底座、物理算子与 G0 探针任务规范。
 - [R2 / G1 结构任务与验收](docs/FlowWorld3D_AI_Coding_R2_Prompt.md)

@@ -73,11 +73,22 @@ def physics_probe_targets(norm_field, fluid_mask, spacing_star, spectrum_bins):
         return targets
 
 
-def physics_probe_losses(prediction, norm_field, fluid_mask, spacing_star):
+def physics_probe_losses(prediction, norm_field, fluid_mask, spacing_star, *, cached_targets=None):
     """Compare both probe outputs to CFD; log1p compresses the dynamic range of enstrophy."""
+    import torch
     from torch.nn import functional as F
 
-    target = physics_probe_targets(norm_field, fluid_mask, spacing_star, prediction["log_spectrum_tilde"].shape[-1])
+    if cached_targets is None:
+        target = physics_probe_targets(norm_field, fluid_mask, spacing_star, prediction["log_spectrum_tilde"].shape[-1])
+    else:
+        target = {}
+        for name in ("enstrophy_tilde", "log_spectrum_tilde"):
+            values = cached_targets[name]
+            if not isinstance(values, torch.Tensor) or values.dtype != torch.float32 or values.shape != prediction[name].shape:
+                raise ValueError(f"cached {name} must match the prediction shape and use the official FP32 label dtype")
+            if not torch.isfinite(values).all() or (name == "enstrophy_tilde" and (values < 0).any()):
+                raise ValueError(f"invalid cached CFD probe target: {name}")
+            target[name] = values.detach().to(prediction[name].device, non_blocking=True)
     enstrophy = F.mse_loss(prediction["enstrophy_tilde"].float().log1p(), target["enstrophy_tilde"].log1p())
     spectrum = F.mse_loss(prediction["log_spectrum_tilde"].float(), target["log_spectrum_tilde"])
     return enstrophy, spectrum

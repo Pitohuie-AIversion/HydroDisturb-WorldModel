@@ -1,0 +1,41 @@
+schema: flow3d.g45.velocity-scale-gradient.v1
+reference: configs/flow3d/g43_rollout_design.yaml
+reference_sha256: 8a65ea3af0a6524b0ff48e417e64b5648c58c222ebc4bccd548d1c4582dca4be
+output: /root/autodl-tmp/model/g45_velocity_scale_gradient
+control:
+  root: /root/autodl-tmp/model/g44_stage2_feedback
+  arm: B_off
+  checkpoint_sha256: 42dab1e3ff1b34a102bf1d4f852f25d5a6e670f732f7fdd7d0ddfcbefbfa1b23
+  eval_summary_sha256: 516774299ec6e1bab41740b07b21938046226bdb3f5e2890069b7c507b925888
+  phase_sha256: 27fa304c2f9d8bec19d19c8e3a420a3acd20b026aaa7e0d8e92c6465126cff62
+  training_h1_audit_sha256: 85a01d414067e6ed9c097eede7de28d48e9143874cedc1bab7a0b129630929b4
+  gradient_audit_sha256: d6735e37eb964188d088850d6aeebc91b8e4e218b2652251e66213cf4a2282d3
+new_arms:
+  B_stop_sigma:
+    objective: G44_B_off
+    change: detach_only_predicted_sigma_uvw_from_terminal_SI_decode
+    physical_scale_column_zero_based: 4
+    direct_SI_gradients_preserved: [latent, mean_u, mean_v, mean_w, mean_p, sigma_p]
+    retain_background_supervision: true
+    forward_uses_predicted_background: true
+training:
+  source: G41_update270_model_and_AdamW
+  schedule: G43_phase1_matched_270_batches_540_windows
+  horizon: 2
+  history: 4
+  euler_nfe_per_step: 4
+  training_secant: false
+  cross_fifo_gradients: false
+  final_optimizer_step: 540
+  training_seed: 42
+development:
+  histories: {re40k: [752, 776, 801], re500k: [1052, 1076, 1101]}
+  seeds_inclusive: [9100, 9115]
+  deployment_secant: false
+  history_clock_cap: 2
+  diagnostics: [teacher_history_H1_direction, free_rollout_scale_direction_and_amplitude, calibrated_pressure, velocity, wall_normal_velocity, wake_phase, latent_displacement]
+  acceptance:
+    re500k_h100_pressure_pa_strictly_below: 40.988951640346734
+    min_re500k_phase_identifiable_and_aligned: 2
+    re40k_h100_wall_normal_guard: G43_A_update540
+  protected_blind: re100k

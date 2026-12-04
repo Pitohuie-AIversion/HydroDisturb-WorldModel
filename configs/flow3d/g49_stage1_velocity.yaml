@@ -1,0 +1,22 @@
+study: G49 paired Stage 1 reconstruction fine-tuning
+root: /root/autodl-tmp/model/g49_stage1_velocity
+source: /root/autodl-tmp/model/g41_full_trajectory/stage1
+parent: stage1/dcae3d_rms_b_epoch_000057_step_000000228.pt
+sha256:
+  parent: e08d8acbafc49fadecdc91e20d5c6bd67548e462ae22e246c4f71cb5e977a706
+  order: 8a9bf986bed8bea3790233114dbe79e38fd231f60ffa48fa2d5fac0ef6327b1a
+  index: 1067158bc20c5c9c966972f84d3ede87cb9b7f742a86a772210c4ec50f5fada4
+training:
+  learning_rate: 0.00005
+  output_gradient_ratio: 0.25
+  control: Native G41 loss including latent physics probe
+  harmonic: Control plus the decoded velocity grid-harmonic amplitude loss
+  calibration: First occurrence of each of the three training ancestors in the first batch. Pool output-gradient squared norms across those three training frames; freeze weight before the first update.
+  schedule: Replay the same 12 archived batches of epochs 58, 59, 60 from update 228, restore model, AdamW and RNG. Each epoch has 24, 24, 24, 18 frames.
+  resources: One Blackwell GPU, BF16, 16 CPU threads, no loader subprocesses, preload selected training frames into RAM.
+development:
+  mode: Same-frame physical reconstruction with the checkpoint's own native pressure head on both arms
+  windows: {re40k: [753, 901], re500k: [1053, 1201]}
+  wake_midplanes: {re40k: [852, 876, 901], re500k: [1152, 1176, 1201]}
+  promotion: Require smaller HF reconstruction-to-CFD energy discrepancy in each development case and no increase in full-domain vector velocity, spanwise w, wall-normal velocity or pressure RMSE in either case. Check the separate internal validation guardrails. Retain individual trade-offs.
+  blind_reserved: re100k

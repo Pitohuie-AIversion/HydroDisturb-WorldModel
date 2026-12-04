@@ -23,7 +23,7 @@ from flow3d.models import (
 )
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.torch_operators import torch_div_h
-from flow3d.training.field_losses import stat_consistency_loss, vorticity_loss
+from flow3d.training.field_losses import grid_harmonic_loss, stat_consistency_loss, vorticity_loss
 from flow3d.training.probe import physics_probe_losses
 from stage1.io.checkpoint import CheckpointManager, CheckpointStateError
 
@@ -122,6 +122,10 @@ class Flow3DStage1Trainer:
         # 1. Hardware & Elastic Runtime Configuration
         runtime_cfg = self.config.get("runtime", {})
         self.gather_trainer_outputs_only = bool(runtime_cfg.get("gather_trainer_outputs_only", False))
+        self.skip_train_phys_readout = bool(runtime_cfg.get("skip_train_phys_readout", False))
+        self.use_cached_probe_targets = bool(runtime_cfg.get("use_cached_probe_targets", False))
+        if self.skip_train_phys_readout and not isinstance(model, Flow3DStage1Autoencoder):
+            raise ValueError("skipping the physical readout requires the Stage 1 autoencoder with a separate SI readout")
         req_gpus = num_gpus if num_gpus != "auto" else runtime_cfg.get("num_gpus", "auto")
         self.plan = resolve_elastic_runtime_plan(
             self.config,
@@ -165,9 +169,10 @@ class Flow3DStage1Trainer:
         self.w_coulomb = float(loss_cfg.get("coulomb_gauge_weight", 0.01))
         self.w_harm = float(loss_cfg.get("harmonic_laplacian_weight", 0.01))
         self.w_shell = float(loss_cfg.get("first_shell_velocity_weight", 0.0))
-        self.field_weights = {name: float(loss_cfg.get(name + "_weight", 0.)) for name in ("vorticity", "stat_consistency")}
+        self.field_weights = {name: float(loss_cfg.get(name + "_weight", 0.))
+                              for name in ("vorticity", "stat_consistency", "grid_harmonic")}
         if any(not math.isfinite(v) or v < 0 for v in self.field_weights.values()):
-            raise ValueError("vorticity and statistics loss weights must be finite and nonnegative")
+            raise ValueError("decoded field loss weights must be finite and nonnegative")
         self.scale_floors = tuple(float(self.config.get("normalizer", {}).get(key, 1e-6))
                                   for key in ("scale_floor_uvw", "scale_floor_p"))
         if not math.isfinite(self.w_shell) or self.w_shell < 0:
@@ -276,6 +281,8 @@ class Flow3DStage1Trainer:
             losses["vorticity"] = vorticity_loss(predicted, observed, fluid, spacing_star)
         if self.field_weights["stat_consistency"]:
             losses["stat_consistency"] = stat_consistency_loss(predicted, fluid, b, *self.scale_floors)
+        if self.field_weights["grid_harmonic"]:
+            losses["grid_harmonic"] = grid_harmonic_loss(predicted, observed, fluid)
         return losses
 
     def _batch_spacings(self, batch):
@@ -309,7 +316,13 @@ class Flow3DStage1Trainer:
         )
 
         with amp_ctx:
-            out = self._forward_model(norm_field, geometry, b_stats, spacing_star)
+            forward_b = b_stats
+            if self.skip_train_phys_readout and self.num_active_gpus < 2 and b_stats is not None:
+                # Stage 1 uses b only after the normalized field has been decoded.
+                if b_stats.shape != (len(norm_field), 6) or not torch.isfinite(b_stats).all() or (b_stats[:, 4:] <= 0).any():
+                    raise ValueError("expected finite training b [B,6] with positive velocity and pressure scales")
+                forward_b = None
+            out = self._forward_model(norm_field, geometry, forward_b, spacing_star)
             pred_norm = out["norm_fields"]
             fluid_mask = geometry[:, 0:1] > 0.5
             mask_count = fluid_mask.sum().clamp_min(1)
@@ -330,7 +343,11 @@ class Flow3DStage1Trainer:
             for name, loss in field_losses.items():
                 loss_aux = loss_aux + self.field_weights[name] * loss
             if self.probe_enabled:
-                enstrophy, spectrum = physics_probe_losses(out["probe"], norm_field, fluid_mask, spacing_star)
+                targets = batch.get("physics_probe_targets") if self.use_cached_probe_targets else None
+                if self.use_cached_probe_targets and targets is None:
+                    raise ValueError("use_cached_probe_targets requires physics_probe_targets for the current training frames")
+                enstrophy, spectrum = physics_probe_losses(out["probe"], norm_field, fluid_mask, spacing_star,
+                                                           cached_targets=targets)
                 loss_aux = loss_aux + self.w_probe * (enstrophy + spectrum)
             if self.w_shell:
                 masks = batch["geometry"][:, 0].detach().cpu().numpy()

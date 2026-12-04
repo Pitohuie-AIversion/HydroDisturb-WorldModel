@@ -1,0 +1,27 @@
+schema: flow3d.g48.h2-source-supervision.v1
+output: /root/autodl-tmp/model/g48_h2_source_supervision
+control:
+  root: /root/autodl-tmp/model/g45_velocity_scale_gradient
+  arm: B_stop_sigma
+  checkpoint_sha256: d80d2fa98a4666ac2260de3eb4cb7931c77da73503b8ef792506a38cd3b1217e
+  training_receipt_sha256: 493774b9028ad0e27e7d568ac302e17b4899e3c7b10d131c9d28388133faf659
+  development_summary_sha256: 6e16dd3c54777aa50ca4175b2bd9ac72781e9ef1dd834ca42bd9b5787bd1a80e
+  phase_sha256: f6fc9ffa9af74836b02a86f116e2e7f8e8d5c7430faa73a6ebe83eb8cb32dce6
+candidate:
+  arm: B_source
+  objective: G45_B_stop_sigma plus weight times MSE of first H2 Euler velocity against detached true_H2_latent minus actual noisy H2_source
+  h2_source_weight: 0.5
+  weight_reference: same weight as the original H2 random-time bridge loss
+  reuse_first_euler_velocity: true
+  extra_velocity_evaluations: 0
+  training_budget: shared G41 update270 model and AdamW, original 270 two-window batches and seed pairs, final update540
+  history: 4
+  horizon: 2
+  nfe_per_step: 4
+  freeze_stage1: true
+assessment:
+  training_diagnostics: G47 fixed 24 windows, H2 tau0 history recovery projection and source-to-end MSE, own and common G45 histories
+  development: G45 protocol, Re40k and Re500k three overlapping origins each, seeds 9100 through 9115, free rollout H2 H45 H100 in SI
+  original_gates: G43 Re500k H100 pressure below 40.988951640346734 Pa, at least two identifiable and aligned phase origins, Re40k wall-normal no worse than G43 A
+  persistence: compare velocity and pressure against last observed field and registered damped extrapolation
+  blind_reserved: re100k

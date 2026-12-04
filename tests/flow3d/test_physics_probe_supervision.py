@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from copy import deepcopy
 
 torch = pytest.importorskip("torch")
 
@@ -55,3 +56,47 @@ def test_official_trainer_supervises_encoder_and_both_heads_without_decoder_loss
     result = t.evaluate([batch])
     assert set(result.extra) == {"val_probe_enstrophy_loss", "val_probe_log_spectrum_loss"}
     assert result.val_loss == pytest.approx(.02 * sum(result.extra.values()))
+
+
+@pytest.mark.parametrize(("skip_readout", "use_cache"), [(True, False), (False, True), (True, True)])
+def test_training_fast_paths_preserve_curl_update_and_validation(tmp_path, monkeypatch, skip_readout, use_cache):
+    from flow3d.training import probe
+
+    torch.manual_seed(42)
+    cfg = {"encoder": {"base_channels": 8, "latent_channels": 32},
+           "spatial_transformer": {"num_heads": 4, "mlp_dim": 64},
+           "latent_norm": {"type": "affine_free_rmsnorm"},
+           "head": {"type": "head_b", "separate_mean_potential": False},
+           "probe": {"enabled": True, "hidden_dim": 16, "spectrum_bins": 4},
+           "loss": {"stat_consistency_weight": 0.1}, "runtime": {"cpu_threads": 2}}
+    model = Flow3DStage1Autoencoder.from_config(cfg)
+    reference = Flow3DStage1Trainer(model, cfg, device="cpu", num_gpus=0, amp=False, save_dir=tmp_path)
+    fast_cfg = deepcopy(cfg)
+    fast_cfg["runtime"].update(skip_train_phys_readout=skip_readout, use_cached_probe_targets=use_cache)
+    faster = Flow3DStage1Trainer(deepcopy(model), fast_cfg, device="cpu", num_gpus=0, amp=False, save_dir=tmp_path)
+    field = torch.randn(2, 4, 8, 16, 24)
+    geometry = torch.ones_like(field[:, :2])
+    geometry[:, 0, :, 4:7, 8:11] = 0.
+    batch = {"norm_field": field, "phys_field": field, "geometry": geometry, "spacing_star": (.1, .2, .3),
+             "b": torch.tensor([[0., 0., 0., 0., 1., 1.]]).repeat(2, 1)}
+    target = physics_probe_targets(field, geometry[:, :1], batch["spacing_star"], 4)
+    baseline = reference.train_step(batch)
+    calls = []
+    def targets(*args):
+        calls.append("target")
+        return physics_probe_targets(*args)
+    monkeypatch.setattr(probe, "physics_probe_targets", targets)
+    faster.model.readout.register_forward_hook(lambda *args: calls.append("readout"))
+    result = faster.train_step(dict(batch, physics_probe_targets=target))
+    assert calls.count("target") == (not use_cache) and calls.count("readout") == (not skip_readout)
+    for key in ("total_loss", "probe_enstrophy_loss", "probe_log_spectrum_loss", "grad_norm"):
+        assert getattr(result, key) == getattr(baseline, key)
+    for online, control in zip(faster.model.parameters(), reference.model.parameters(), strict=True):
+        torch.testing.assert_close(online, control, rtol=0, atol=0)
+        torch.testing.assert_close(online.grad, control.grad, rtol=0, atol=0)
+    calls.clear()
+    assert faster.evaluate([batch]).rmse_p_pa > 0
+    assert calls == ["readout", "target"]
+    if use_cache:
+        with pytest.raises(ValueError, match="requires physics_probe_targets"):
+            faster.train_step(batch)

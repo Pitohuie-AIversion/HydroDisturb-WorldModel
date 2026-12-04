@@ -1,0 +1,26 @@
+schema: flow3d.g47.euler-direction.v1
+output: /root/autodl-tmp/model/g47_euler_direction
+reference: configs/flow3d/g46_latent_amplification.yaml
+reference_sha256: 20d0928e410ccc1cea2a5382cea2bcb15ca4fd5a6659ba4ff7fcff0d2e7ef759
+g46_restore_summary_sha256: 959d9eea71de7e174c75dc31b89c1d76545137aa6a83d8a8ed98321af413687a
+checkpoint_sha256: d80d2fa98a4666ac2260de3eb4cb7931c77da73503b8ef792506a38cd3b1217e
+development:
+  origins: {re40k: [752, 776, 801], re500k: [1052, 1076, 1101]}
+  seeds_inclusive: [9100, 9115]
+  leads: [10, 20, 30, 45]
+  precision_and_native_rollout: G46
+  contexts: [native, latest_z, all_true, true_center_only, latest_features_only]
+  truth_history: slots covering target minus four through target minus one
+  target: frozen codec encoding of the current CFD target, used only for offline evaluation and bridge queries
+flow:
+  taus: [0.0, 0.25, 0.5, 0.75]
+  paths: [own_Euler_states, straight_bridge_from_own_source_to_true_target]
+  compare_to: fixed chord from paired source to true next latent
+  metrics: [cosine, signed_projection_over_chord_squared, velocity_mse, remaining_direction_cosine, local_error_change, state_departure, paired_velocity_difference]
+training_reference:
+  selector: 12 paired batches preselected for G45 gradient audit
+  regenerate: exact supervised and rollout RNG, batch shape, context noise, historical state and original random bridge loss
+  compare_leads: [1, 2]
+  weights: same frozen G45 final checkpoint
+supplementary_tau0_projection:
+  identity: target minus source equals (true previous minus current center) plus (true target minus true previous) plus (current center minus noisy source)
