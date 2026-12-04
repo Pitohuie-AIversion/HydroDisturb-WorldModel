@@ -12,7 +12,19 @@ from flow3d.contracts import PhysicsContractError, action_descriptors
 HISTORY_FRAMES = 4
 
 
-def validated_intervention(row: dict, times_s: np.ndarray) -> dict | None:
+def _validate_history_frames(history_frames: int) -> int:
+    if isinstance(history_frames, bool) or not isinstance(history_frames, int) or history_frames < 1:
+        raise PhysicsContractError("history_frames must be an integer >= 1")
+    return history_frames
+
+
+def validated_intervention(
+    row: dict,
+    times_s: np.ndarray,
+    *,
+    history_frames: int = HISTORY_FRAMES,
+) -> dict | None:
+    _validate_history_frames(history_frames)
     if "intervention" not in row:
         return None
     spec = row["intervention"]
@@ -21,14 +33,14 @@ def validated_intervention(row: dict, times_s: np.ndarray) -> dict | None:
     for key in ("pair_id", "branch_id", "channel", "unit"):
         if not isinstance(spec.get(key), str) or not spec[key].strip():
             raise PhysicsContractError(f"intervention requires nonempty {key}")
-    if not row.get("ancestor_id") or times_s.size <= HISTORY_FRAMES:
+    if not row.get("ancestor_id") or times_s.size <= history_frames:
         raise PhysicsContractError("intervention requires an explicit ancestor_id and a post-history target")
     known_at = spec.get("known_at_time_s")
     if (
         isinstance(known_at, bool)
         or not isinstance(known_at, (int, float))
         or not np.isfinite(known_at)
-        or known_at > float(times_s[HISTORY_FRAMES - 1])
+        or known_at > float(times_s[history_frames - 1])
     ):
         raise PhysicsContractError("schedule must be known by the forecast origin")
     for key in ("times_s", "values"):
@@ -41,7 +53,13 @@ def validated_intervention(row: dict, times_s: np.ndarray) -> dict | None:
     return {**plan, **action_descriptors(spec)}
 
 
-def paired_branch_report(rows: list[dict], eligible: list[dict]) -> dict[str, Any]:
+def paired_branch_report(
+    rows: list[dict],
+    eligible: list[dict],
+    *,
+    history_frames: int = HISTORY_FRAMES,
+) -> dict[str, Any]:
+    _validate_history_frames(history_frames)
     declared = defaultdict(list)
     admitted = {r["file_name"]: r for r in eligible if "intervention" in r}
     for row in rows:
@@ -74,11 +92,11 @@ def paired_branch_report(rows: list[dict], eligible: list[dict]) -> dict[str, An
                 s["channel"],
                 s["unit"],
                 s["history_and_grid_sha256"],
-                forcing(s, slice(None, HISTORY_FRAMES)),
+                forcing(s, slice(None, history_frames)),
             )
             for r, s in zip(branches, specs)
         }
-        future = {forcing(s, slice(HISTORY_FRAMES, None)) for s in specs}
+        future = {forcing(s, slice(history_frames, None)) for s in specs}
         if len(branches) != len(files) or len(branches) < 2:
             reason = "fewer than two branches or declared branch failed admission"
         elif len(set(identities)) != len(identities):
@@ -96,13 +114,13 @@ def paired_branch_report(rows: list[dict], eligible: list[dict]) -> dict[str, An
                     "branch_ids": identities,
                     "file_names": files,
                     "ancestor_id": branches[0]["ancestor_id"],
-                    "horizon": branches[0]["num_steps"] - HISTORY_FRAMES,
+                    "horizon": branches[0]["num_steps"] - history_frames,
                 }
             )
             continue
         unmatched.append({"pair_id": pair_id, "file_names": files, "reason": reason})
     return {
-        "history_frames": HISTORY_FRAMES,
+        "history_frames": history_frames,
         "available_pair_count": len(available),
         "available_pairs": available,
         "unmatched_pairs": unmatched,

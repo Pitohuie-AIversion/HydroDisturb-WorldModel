@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -12,7 +13,45 @@ class PhysicsContractError(ValueError):
 
 ACTION_DESCRIPTOR_KEYS = ("action_direction_xyz", "action_frequency_hz")
 ACTION_METADATA_KEYS = ("exogenous", "action_channel", "action_unit", "action_known_at_time_s",
-                        "action_times_s", *ACTION_DESCRIPTOR_KEYS)
+                        "action_times_s", "reference_velocity_m_s", *ACTION_DESCRIPTOR_KEYS)
+
+
+def action_times_tolerance(
+    times: Sequence[float] | np.ndarray,
+    target: float,
+    dt_phys_s: float | None = None,
+) -> float:
+    """Local-grid-aware tolerance for float32-accumulated action_times_s lookup."""
+    arr = np.asarray(times, dtype=np.float64)
+    target_f = float(target)
+    if arr.size >= 2:
+        pos = int(np.searchsorted(arr, target_f, side="left"))
+        if pos == 0:
+            nearest = 0
+        elif pos >= arr.size:
+            nearest = arr.size - 1
+        else:
+            nearest = pos - 1 if abs(target_f - float(arr[pos - 1])) <= abs(float(arr[pos]) - target_f) else pos
+        local_diffs: list[float] = []
+        if nearest > 0:
+            diff_left = float(arr[nearest] - arr[nearest - 1])
+            if diff_left > 0.0 and math.isfinite(diff_left):
+                local_diffs.append(diff_left)
+        if nearest + 1 < arr.size:
+            diff_right = float(arr[nearest + 1] - arr[nearest])
+            if diff_right > 0.0 and math.isfinite(diff_right):
+                local_diffs.append(diff_right)
+        dt_local = min(local_diffs) if local_diffs else 0.0
+    elif dt_phys_s is not None and math.isfinite(dt_phys_s) and dt_phys_s > 0:
+        dt_local = float(dt_phys_s)
+    else:
+        dt_local = 0.0
+    scale = max(abs(target_f), float(np.max(np.abs(arr))) if arr.size else 1.0, 1.0)
+    eps32 = float(np.finfo(np.float32).eps)
+    cum_bound = 2.0 * max(arr.size, 1) * eps32 * scale
+    if dt_local > 0.0:
+        return min(0.24 * dt_local, max(16.0 * eps32 * scale, 0.1 * dt_local, cum_bound))
+    return 16.0 * eps32 * scale
 
 
 def action_descriptors(metadata: Mapping[str, Any]) -> dict:
@@ -42,13 +81,32 @@ def condition_cadence(row: Mapping[str, Any], key: str, *, required: bool = Fals
         return known.get(name, True) is True and valid.get(name, True) is True
 
     value = row.get(key) if available(key) else None
+    if value is not None and isinstance(value, (bool, np.bool_)):
+        raise PhysicsContractError(f"{key} must be finite and positive")
     if value is None and key == "dt_ctu" and available(key):
         factors = ("dt_phys_s", "u0_m_s", "diameter_m")
         if all(available(name) and row.get(name) is not None for name in factors):
-            seconds, speed, diameter = (float(row[name]) for name in factors)
-            if diameter <= 0 or not np.isfinite(diameter) or seconds <= 0:
+            if any(isinstance(row[name], (bool, np.bool_)) for name in factors):
                 raise PhysicsContractError("invalid physical inputs for dt_ctu")
-            value = seconds * abs(speed) / diameter
+            seconds, speed, diameter = (float(row[name]) for name in factors)
+            if diameter <= 0 or not np.isfinite(diameter) or seconds <= 0 or not np.isfinite(seconds) or not np.isfinite(speed):
+                raise PhysicsContractError("invalid physical inputs for dt_ctu")
+            speed = abs(speed)
+            if speed == 0.0:
+                ref = row.get("reference_velocity_m_s") if available("reference_velocity_m_s") else None
+                if ref is None and available("reference_velocity_m_s"):
+                    extra = row.get("extra_metadata")
+                    if isinstance(extra, Mapping):
+                        ref = extra.get("reference_velocity_m_s")
+                if ref is not None:
+                    if isinstance(ref, (bool, np.bool_)):
+                        raise PhysicsContractError("reference_velocity_m_s must be positive and finite")
+                    ref_val = float(ref)
+                    if not np.isfinite(ref_val) or ref_val <= 0:
+                        raise PhysicsContractError("reference_velocity_m_s must be positive and finite")
+                    speed = ref_val
+            if speed > 0.0:
+                value = seconds * speed / diameter
     if value is None:
         if required:
             raise PhysicsContractError(f"forecast requires a known, valid {key}")
@@ -226,6 +284,7 @@ class Flow3DConditions:
     density_kg_m3: float | None = None
     geometry_id: str | None = None
     boundary_condition_id: str | None = None
+    reference_velocity_m_s: float | None = None
 
     def __post_init__(self) -> None:
         # 1. Reject any forbidden future-leakage keys in extra_metadata or masks
@@ -240,20 +299,76 @@ class Flow3DConditions:
             action_descriptors(self.extra_metadata)
         if "future" in self.history_regime_hint.lower():
             raise PhysicsContractError("e_regime / history_regime_hint must be inferred strictly from history")
-        if self.diameter_m <= 0 or not np.isfinite(self.diameter_m):
+        if (
+            isinstance(self.diameter_m, (bool, np.bool_))
+            or not np.isfinite(self.diameter_m)
+            or self.diameter_m <= 0
+        ):
             raise PhysicsContractError("diameter_m must be positive and finite")
-        if self.dt_phys_s <= 0 or not np.isfinite(self.dt_phys_s):
+        if (
+            isinstance(self.dt_phys_s, (bool, np.bool_))
+            or not np.isfinite(self.dt_phys_s)
+            or self.dt_phys_s <= 0
+        ):
             raise PhysicsContractError("dt_phys_s must be a positive finite float")
+        if self.reference_velocity_m_s is not None:
+            if (
+                isinstance(self.reference_velocity_m_s, (bool, np.bool_))
+                or not np.isfinite(self.reference_velocity_m_s)
+                or self.reference_velocity_m_s <= 0
+            ):
+                raise PhysicsContractError("reference_velocity_m_s must be positive and finite")
+        meta_ref = self.extra_metadata.get("reference_velocity_m_s")
+        if meta_ref is not None:
+            if (
+                isinstance(meta_ref, (bool, np.bool_))
+                or not np.isfinite(float(meta_ref))
+                or float(meta_ref) <= 0
+            ):
+                raise PhysicsContractError("reference_velocity_m_s must be positive and finite")
+            if self.reference_velocity_m_s is not None and not np.isclose(
+                self.reference_velocity_m_s, float(meta_ref), rtol=1e-6, atol=0
+            ):
+                raise PhysicsContractError("conflicting reference_velocity_m_s in field and extra_metadata")
+        ref_u = self.reference_velocity_m_s if self.reference_velocity_m_s is not None else (
+            float(meta_ref) if meta_ref is not None else None
+        )
 
-        # 2. Validate Re ≈ |U0| * D / nu when both are provided
+        # 2. Independently validate non-None scalar physics fields
+        if self.u0_m_s is not None:
+            if isinstance(self.u0_m_s, (bool, np.bool_)) or not np.isfinite(self.u0_m_s):
+                raise PhysicsContractError("u0_m_s must be a finite float")
+        if self.viscosity_m2_s is not None:
+            if (
+                isinstance(self.viscosity_m2_s, (bool, np.bool_))
+                or not np.isfinite(self.viscosity_m2_s)
+                or self.viscosity_m2_s <= 0
+            ):
+                raise PhysicsContractError("viscosity_m2_s must be positive and finite")
+        if self.reynolds_number is not None:
+            if (
+                isinstance(self.reynolds_number, (bool, np.bool_))
+                or not np.isfinite(self.reynolds_number)
+                or self.reynolds_number <= 0
+            ):
+                if self.u0_m_s is not None and abs(self.u0_m_s) == 0 and ref_u is None:
+                    raise PhysicsContractError(
+                        "reynolds_number must be positive; pass reynolds_number=None for u0_m_s=0"
+                    )
+                raise PhysicsContractError("reynolds_number must be positive and finite")
+            if self.u0_m_s is not None and abs(self.u0_m_s) == 0 and ref_u is None:
+                raise PhysicsContractError("reynolds_number > 0 with u0_m_s=0 requires reference_velocity_m_s")
+
+        # 3. Validate Re ≈ |U0| * D / nu (or reference_velocity_m_s * D / nu when u0_m_s == 0)
         if (
             self.reynolds_number is not None
             and self.u0_m_s is not None
             and self.viscosity_m2_s is not None
         ):
-            if self.reynolds_number <= 0 or self.viscosity_m2_s <= 0 or abs(self.u0_m_s) <= 0:
+            speed_for_re = abs(self.u0_m_s) if abs(self.u0_m_s) > 0 else ref_u
+            if speed_for_re is None or speed_for_re <= 0:
                 raise PhysicsContractError("reynolds_number, |u0_m_s|, and viscosity_m2_s must be positive")
-            re_computed = abs(self.u0_m_s) * self.diameter_m / self.viscosity_m2_s
+            re_computed = speed_for_re * self.diameter_m / self.viscosity_m2_s
             rel_err = abs(self.reynolds_number - re_computed) / self.reynolds_number
             if rel_err > self.re_consistency_rtol:
                 raise PhysicsContractError(
@@ -261,12 +376,19 @@ class Flow3DConditions:
                     f"|U0|*D/nu={re_computed:.2f} (rel_err={rel_err:.4f} > {self.re_consistency_rtol})"
                 )
 
-        # 3. Validate dt_ctu ≈ dt_phys_s * |U0| / D when both are provided
+        # 3. Validate dt_ctu ≈ dt_phys_s * |U0| / D (or reference_velocity_m_s) when both are provided
         if self.dt_ctu is not None:
-            if self.dt_ctu <= 0 or not np.isfinite(self.dt_ctu):
+            if (
+                isinstance(self.dt_ctu, (bool, np.bool_))
+                or not np.isfinite(self.dt_ctu)
+                or self.dt_ctu <= 0
+            ):
                 raise PhysicsContractError("dt_ctu must be a positive finite float")
-            if self.u0_m_s is not None and abs(self.u0_m_s) > 0:
-                dt_ctu_expected = self.dt_phys_s * abs(self.u0_m_s) / self.diameter_m
+            speed_for_dt = abs(self.u0_m_s) if (self.u0_m_s is not None and abs(self.u0_m_s) > 0) else (
+                ref_u if self.u0_m_s is not None else None
+            )
+            if speed_for_dt is not None and speed_for_dt > 0:
+                dt_ctu_expected = self.dt_phys_s * speed_for_dt / self.diameter_m
                 dt_rel_err = abs(self.dt_ctu - dt_ctu_expected) / max(dt_ctu_expected, 1e-12)
                 if dt_rel_err > self.dt_consistency_rtol:
                     raise PhysicsContractError(
@@ -292,7 +414,7 @@ class Flow3DConditions:
             "known_mask": dict(self.known_mask),
             "valid_mask": dict(self.valid_mask),
         }
-        for name in ("density_kg_m3", "geometry_id", "boundary_condition_id"):
+        for name in ("density_kg_m3", "geometry_id", "boundary_condition_id", "reference_velocity_m_s"):
             value = getattr(self, name)
             if value is not None:
                 data[name] = value
@@ -301,6 +423,10 @@ class Flow3DConditions:
                 key: self.extra_metadata[key]
                 for key in ACTION_METADATA_KEYS
                 if key in self.extra_metadata
+            }
+        elif "reference_velocity_m_s" in self.extra_metadata:
+            data["extra_metadata"] = {
+                "reference_velocity_m_s": self.extra_metadata["reference_velocity_m_s"]
             }
         return data
 

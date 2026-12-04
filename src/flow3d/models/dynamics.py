@@ -29,7 +29,9 @@ class CleanQueryModeRes(nn.Module):
 
     def __init__(self, channels: int = 256, history_length: int = 4, width: int = 64,
                  num_heads: int = 4, condition_dim: int = 256,
-                 scale_floor_uvw: float = 1e-6, scale_floor_p: float = 1e-6):
+                 scale_floor_uvw: float = 1e-6, scale_floor_p: float = 1e-6,
+                 *, dt_normalized_momentum: bool = False, damping_alpha: float = 0.5,
+                 streamwise_conv: bool = False, b_conditioned_delta: bool = False):
         super().__init__()
         if channels < 1 or history_length < 1 or condition_dim < 1:
             raise ValueError("positive channels and condition_dim and history_length >= 1 required")
@@ -37,14 +39,33 @@ class CleanQueryModeRes(nn.Module):
             raise ValueError("width must be >= 6 and divisible by positive num_heads")
         if not all(math.isfinite(f) and f > 0 for f in (scale_floor_uvw, scale_floor_p)):
             raise ValueError("velocity and pressure scale floors must be finite and positive")
+        if dt_normalized_momentum and not (math.isfinite(damping_alpha) and 0.0 < damping_alpha < 1.0):
+            raise ValueError("damping_alpha must be finite and in (0, 1) when dt_normalized_momentum=True")
         self.channels = channels
         self.history_length = history_length
         self.width = width
         self.num_heads = num_heads
         self.condition_dim = condition_dim
+        self.dt_normalized_momentum = bool(dt_normalized_momentum)
+        self.damping_alpha = float(damping_alpha)
+        self.streamwise_conv = bool(streamwise_conv)
+        self.b_conditioned_delta = bool(b_conditioned_delta)
         self.register_buffer("scale_floors", torch.tensor([scale_floor_uvw, scale_floor_p], dtype=torch.float32))
 
         self.latent_in = nn.Linear(channels, width)
+        if self.streamwise_conv:
+            self.stream_conv = nn.Conv3d(width, width, kernel_size=3, padding=1, groups=width)
+            self.stream_pw = nn.Conv3d(width, width, kernel_size=1)
+            nn.init.zeros_(self.stream_pw.weight)
+            nn.init.zeros_(self.stream_pw.bias)
+        if self.dt_normalized_momentum:
+            self.momentum_logit = nn.Parameter(
+                torch.tensor(math.log(self.damping_alpha / (1.0 - self.damping_alpha)), dtype=torch.float32)
+            )
+        if self.b_conditioned_delta:
+            self.delta_b_proj = nn.Linear(6, width)
+            nn.init.zeros_(self.delta_b_proj.weight)
+            nn.init.zeros_(self.delta_b_proj.bias)
         self.spatial_pos = SinusoidalPosEmb3D(width)
         self.time_pos = nn.Parameter(torch.empty(history_length, width))
         self.spatial = SpatialTransformerBlock3D(width, num_heads, 2 * width)
@@ -83,6 +104,10 @@ class CleanQueryModeRes(nn.Module):
         tokens = self.latent_in(history_z.flatten(3).transpose(2, 3))
         positions = self.spatial_pos(depth, height, width, tokens.device, tokens.dtype)
         tokens = tokens + positions
+        if self.streamwise_conv:
+            tokens_3d = tokens.reshape(batch * length, depth, height, width, self.width).permute(0, 4, 1, 2, 3)
+            tokens_3d = tokens_3d + self.stream_pw(F.gelu(self.stream_conv(tokens_3d)))
+            tokens = tokens_3d.permute(0, 2, 3, 4, 1).reshape(batch, length, depth * height * width, self.width)
         if frame_slots is not None:
             if frame_slots.shape != (batch, length, 5, self.width):
                 raise ValueError("expected five condition slots per frame")
@@ -127,8 +152,29 @@ class CleanQueryModeRes(nn.Module):
         next_scales = floors + scales * F.softplus(anchor + increment[:, 4:])
         return torch.cat((next_means, next_scales), dim=-1)
 
+    def compute_delta_b_norm(self, history_b: Tensor, next_b: Tensor) -> Tensor:
+        b = history_b.float()
+        last = b[:, -1]
+        nxt = next_b.float()
+        floors = self.scale_floors.float()
+        last_scales = torch.maximum(last[:, 4:], floors)
+        next_scales = torch.maximum(nxt[:, 4:], floors)
+        units = torch.cat((last_scales[:, :1].expand(-1, 3), last_scales[:, 1:]), dim=-1)
+        delta_means = (nxt[:, :4] - last[:, :4]) / units
+        delta_log_scales = next_scales.log() - last_scales.log()
+        return torch.cat((delta_means, delta_log_scales), dim=-1)
+
+    def compute_rate(self, query: Tensor, spatial_shape_zyx: tuple[int, int, int],
+                     *, delta_b_norm: Tensor | None = None) -> Tensor:
+        if self.b_conditioned_delta and delta_b_norm is not None:
+            query = query + self.delta_b_proj(delta_b_norm.to(query.dtype))[:, None, :]
+        return self.latent_rate(query + self.query_mlp(query)).transpose(1, 2).reshape(
+            len(query), self.channels, *spatial_shape_zyx
+        ).float()
+
     def forward(self, history_z: Tensor, history_b: Tensor, conditions: Tensor,
-                dt_ctu: Tensor, *, increment_factor: float = 1.0) -> tuple[Tensor, Tensor]:
+                dt_ctu: Tensor, *, increment_factor: float = 1.0,
+                dt_prev_ctu: Tensor | None = None) -> tuple[Tensor, Tensor]:
         increment_factor = validate_increment_factor(increment_factor)
         if history_z.ndim != 6:
             raise ValueError("expected history_z[B,L,channels,Z,Y,X]")
@@ -139,6 +185,10 @@ class CleanQueryModeRes(nn.Module):
             raise ValueError("expected five known condition tokens [B,5,condition_dim]")
         if dt_ctu.shape != (batch,) or not torch.all(torch.isfinite(dt_ctu) & (dt_ctu > 0)):
             raise ValueError("expected finite positive dt_ctu[B]")
+        if dt_prev_ctu is not None and (
+            dt_prev_ctu.shape != (batch,) or not torch.all(torch.isfinite(dt_prev_ctu) & (dt_prev_ctu > 0))
+        ):
+            raise ValueError("expected finite positive dt_prev_ctu[B]")
         if not torch.isfinite(history_b).all() or not torch.all(history_b[..., 4:] > 0):
             raise ValueError("history background statistics must be finite with positive scales")
 
@@ -149,15 +199,20 @@ class CleanQueryModeRes(nn.Module):
         key, value = self.memory_kv(memory).chunk(2, dim=-1)
         attention = F.scaled_dot_product_attention(self._heads(self.query(clean_last)),
                                                   self._heads(key), self._heads(value), is_causal=False)
-        query = clean_last + self.cross_out(attention.transpose(1, 2).reshape_as(clean_last))
-        query = query + self.query_mlp(query)
-        rate = self.latent_rate(query).transpose(1, 2).reshape_as(history_z[:, -1]).float()
         dt = dt_ctu.float()
+        next_b = self._next_background(history_b, clean_last, dt)
+        delta_b_norm = self.compute_delta_b_norm(history_b, next_b) if self.b_conditioned_delta else None
+        query = clean_last + self.cross_out(attention.transpose(1, 2).reshape_as(clean_last))
+        rate = self.compute_rate(query, history_z.shape[-3:], delta_b_norm=delta_b_norm)
         last = history_z[:, -1].float()
         # At fixed cadence dt, dt * the observed secant rate equals this last increment.
         previous = history_z[:, max(0, length - 2)].float()
-        increment = last - previous
-        if increment_factor != 1.0:
-            increment = increment * increment_factor
+        raw_increment = last - previous
+        if self.dt_normalized_momentum:
+            dt_prev = dt if dt_prev_ctu is None else dt_prev_ctu.float()
+            decay = torch.sigmoid(self.momentum_logit).float() * float(increment_factor)
+            increment = decay * (dt / dt_prev.clamp_min(1e-6)).view(-1, 1, 1, 1, 1) * raw_increment
+        else:
+            increment = raw_increment * increment_factor if increment_factor != 1.0 else raw_increment
         next_z = last + increment + dt.view(-1, 1, 1, 1, 1) * rate
-        return next_z, self._next_background(history_b, clean_last, dt)
+        return next_z, next_b

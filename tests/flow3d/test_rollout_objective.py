@@ -34,6 +34,33 @@ def test_only_cross_step_credit_differs_between_physical_arms(horizon):
         torch.testing.assert_close(getattr(results["B"], name), getattr(results["C"], name), rtol=0, atol=0)
 
 
+def test_live_encoder_history_receives_terminal_loss_and_targets_stay_frozen():
+    torch.manual_seed(37)
+    model = FlowMatchingForecaster(8, width=12, num_heads=2, candidate_conditions=True)
+    z = torch.randn(1, 8, 8, 1, 2, 2, requires_grad=True)
+    b = (torch.rand(1, 8, 6) + 1).requires_grad_()
+    physical = torch.randn(1, 4, 1, 2, 2, requires_grad=True)
+    observed = z[:, :4].detach().clone().requires_grad_()
+
+    def run(history):
+        return rollout_objective(
+            model, z, b, [{"dt_phys_s": .05, "dt_ctu": .125}], [0.], 4,
+            torch.Generator().manual_seed(9), torch.Generator().manual_seed(10),
+            arm="C", decode_si=lambda zp, bp: zp[:, :4] + bp[:, :4, None, None, None],
+            target_si=physical, fluid_mask=torch.ones_like(physical[:, 0]),
+            observed_history_z=history,
+        )
+
+    frozen = run(None)
+    live = run(observed)
+    torch.testing.assert_close(live.total, frozen.total, atol=0, rtol=0)
+    endpoint_grad, = torch.autograd.grad(live.physical, observed, retain_graph=True)
+    assert torch.isfinite(endpoint_grad).all() and endpoint_grad.norm() > 0
+    assert torch.autograd.grad(live.total, (z, b, physical), allow_unused=True) == (None, None, None)
+    with pytest.raises(ValueError, match="history"):
+        run(observed[:, :3])
+
+
 def test_future_labels_do_not_enter_free_rollout_or_advance_capped_history_clock(monkeypatch):
     torch.manual_seed(23)
     model = FlowMatchingForecaster(8, width=12, num_heads=2, candidate_conditions=True)

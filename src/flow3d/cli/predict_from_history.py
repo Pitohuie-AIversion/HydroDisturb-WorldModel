@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,7 +19,10 @@ from flow3d.contracts import ACTION_METADATA_KEYS, Flow3DConditions, condition_c
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.data.normalization import SI_NORMALIZER_VERSION, Flow3DNormalizer
 from flow3d.physics.boundary import first_fluid_shell_mask
-from flow3d.physics.readout import apply_shell_velocity_residual, mix_si_linear, residual_weight, shell_velocity_residual
+from flow3d.physics.readout import (
+    apply_decode_residual_anchoring, apply_shell_velocity_residual, compute_decode_residual,
+    mix_si_linear, residual_weight, shell_velocity_residual,
+)
 from flow3d.training.dynamics import ConditionedForecaster
 from flow3d.training.forecast import load_forecaster
 from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
@@ -29,7 +33,7 @@ _LAYOUT = {
     "geometry_channels": ["fluid_mask", "sdf_over_d"],
 }
 _NUMERIC = {"reynolds_number", "u0_m_s", "diameter_m", "viscosity_m2_s", "dt_phys_s", "dt_ctu"}
-_OPTIONAL_PHYSICS = {"density_kg_m3", "geometry_id", "boundary_condition_id"}
+_OPTIONAL_PHYSICS = {"density_kg_m3", "geometry_id", "boundary_condition_id", "reference_velocity_m_s"}
 _SLOTS = _NUMERIC | _OPTIONAL_PHYSICS | {"action_schedule", "text_prompt", "history_regime_hint"}
 
 
@@ -48,9 +52,9 @@ def _conditions(row, origin):
             raise ValueError(f"{name} requires explicit known and valid flags")
         if not (row["known_mask"][name] and row["valid_mask"][name]):
             row[name] = None
-        elif name == "density_kg_m3":
+        elif name in ("density_kg_m3", "reference_velocity_m_s"):
             if type(row.get(name)) not in (int, float) or not np.isfinite(row[name]) or row[name] <= 0:
-                raise ValueError("density_kg_m3 must be positive and finite")
+                raise ValueError(f"{name} must be positive and finite")
         elif not isinstance(row.get(name), str) or not row[name].strip():
             raise ValueError(f"invalid {name}")
     for name in _NUMERIC:
@@ -162,8 +166,8 @@ def load_encoder(manifest_path, fingerprint, device):
 
 
 @torch.inference_mode()
-def encode_history(autoencoder, contract, segment, device, *, residual_shell=None):
-    """Encode all observations. Optionally return the last frame's SI velocity reconstruction residual."""
+def encode_history(autoencoder, contract, segment, device, *, residual_shell=None, return_decode_residual=False):
+    """Encode all observations. Optionally return the last frame's SI velocity or full decode residual."""
     norm = Flow3DNormalizer(**contract["normalization"], version=contract["normalizer_version"])
     geometry = torch.as_tensor(segment["geometry"][None], device=device)
     zs, bs = [], []
@@ -175,13 +179,25 @@ def encode_history(autoencoder, contract, segment, device, *, residual_shell=Non
         zs.append(z)
         bs.append(stats.as_array())
     segment.update(z_clean=torch.stack(zs), b=np.stack(bs))
-    if residual_shell is not None:
+    reconstructed = None
+    if residual_shell is not None or return_decode_residual:
         reconstructed = decode_frame(autoencoder, zs[-1], torch.as_tensor(bs[-1]), geometry,
                                      segment["spacing_star"], device)
+    residual = None
+    if residual_shell is not None:
         residual = shell_velocity_residual(frame, reconstructed, residual_shell)
         if not np.isfinite(residual).all():
             raise ValueError("non-finite velocity residual on the observed first fluid shell")
+    decode_res = None
+    if return_decode_residual:
+        decode_res = compute_decode_residual(reconstructed, frame, fluid_mask=segment["geometry"][0] > 0.5)
+    if residual_shell is not None and return_decode_residual:
+        return residual, decode_res
+    if return_decode_residual:
+        return decode_res
+    if residual_shell is not None:
         return residual
+    return None
 
 
 def main(argv=None):
@@ -199,6 +215,8 @@ def main(argv=None):
     parser.add_argument("--si-model-weight", type=float, metavar="W",
                         help="deterministic SI readout: weight of the decoded forecast in [0,1]; "
                              "the remaining weight goes to the last two observations' linear extrapolation")
+    parser.add_argument("--anchor-residual-gamma", type=float, metavar="GAMMA",
+                        help="decay factor in [0, 1] for origin decode residual anchoring on decoded SI fields")
     parser.add_argument("--member-seed", type=int, help="one FM member (defaults to the registered 16-member mean)")
     parser.add_argument("--latent-probe", action="store_true",
                         help="read the frozen physics probe from each forecast latent and compare predicted "
@@ -217,8 +235,13 @@ def main(argv=None):
             parser.error("--residual-half-life-s must be finite and positive")
     if args.flow_matching and args.origin_residual:
         parser.error("--origin-residual requires Clean/Query Mode-Res")
-    if args.latent_only and (args.origin_residual or args.si_model_weight is not None):
+    if args.latent_only and (args.origin_residual or args.si_model_weight is not None or args.anchor_residual_gamma is not None):
         parser.error("field readout corrections require decoded SI fields")
+    if args.anchor_residual_gamma is not None:
+        if not math.isfinite(args.anchor_residual_gamma) or not (0.0 <= args.anchor_residual_gamma <= 1.0):
+            parser.error("--anchor-residual-gamma must be finite and in [0, 1]")
+        if args.origin_residual == "shell-velocity":
+            parser.error("--anchor-residual-gamma cannot be combined with --origin-residual shell-velocity")
     if args.si_model_weight is not None:
         if args.flow_matching or not 0 <= args.si_model_weight <= 1:
             parser.error("--si-model-weight requires a deterministic forecast and a finite weight in [0,1]")
@@ -269,7 +292,15 @@ def main(argv=None):
     if args.si_model_weight is not None and args.si_model_weight < 1:
         previous, latest = torch.from_numpy(history["fields"][-2:])
         fluid_mask = torch.from_numpy(history["geometry"][0] > 0.5)
-    residual = encode_history(encoder, contract, history, device, residual_shell=shell)
+    anchor_gamma = args.anchor_residual_gamma
+    fluid_mask_bool = np.asarray(history["geometry"][0]) > 0.5 if anchor_gamma is not None else None
+    encoded = encode_history(
+        encoder, contract, history, device, residual_shell=shell, return_decode_residual=anchor_gamma is not None,
+    )
+    if anchor_gamma is not None:
+        residual, decode_res = None, encoded
+    else:
+        residual, decode_res = encoded, None
     origin = length - 1
     leads = np.arange(1, args.horizon + 1)
     steps = history["step_indices"]
@@ -284,6 +315,13 @@ def main(argv=None):
         fields = forecast_fm_window(model, encoder, history, origin, length, args.horizon, device, seeds, **probe_options)
         statistic = "SI ensemble mean" if len(seeds) > 1 else "single SI member"
         provenance.update(member_seeds=np.asarray(seeds), forecast_statistic=statistic)
+        if anchor_gamma is not None:
+            weights = [float(anchor_gamma) ** int(lead) for lead in leads]
+            for idx, lead in enumerate(leads):
+                fields[idx] = apply_decode_residual_anchoring(
+                    fields[idx], decode_res, int(lead), anchor_gamma, fluid_mask=fluid_mask_bool
+                )
+            provenance.update(anchor_residual_gamma=float(anchor_gamma), anchor_residual_lead_weights=weights)
     else:
         fields = forecast_window(model, encoder, history, 0, length, args.horizon, device, **options, **probe_options)
         provenance.update(forecast_statistic="deterministic SI forecast", **options)
@@ -297,6 +335,13 @@ def main(argv=None):
             provenance.update(origin_residual=args.origin_residual, residual_lead_weights=weights)
             if args.residual_half_life_s is not None:
                 provenance["residual_half_life_s"] = args.residual_half_life_s
+        if anchor_gamma is not None:
+            weights = [float(anchor_gamma) ** int(lead) for lead in leads]
+            for idx, lead in enumerate(leads):
+                fields[idx] = apply_decode_residual_anchoring(
+                    fields[idx], decode_res, int(lead), anchor_gamma, fluid_mask=fluid_mask_bool
+                )
+            provenance.update(anchor_residual_gamma=float(anchor_gamma), anchor_residual_lead_weights=weights)
         if args.si_model_weight is not None:
             provenance["si_model_weight"] = args.si_model_weight
             if args.si_model_weight < 1:

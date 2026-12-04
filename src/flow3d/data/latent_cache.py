@@ -7,13 +7,15 @@ import json
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
+from typing import Any, Mapping
 
 import numpy as np
 
-from flow3d.contracts import ACTION_DESCRIPTOR_KEYS
+from flow3d.contracts import ACTION_DESCRIPTOR_KEYS, PhysicsContractError
 from flow3d.data.adapters import _admit_manifest_row, _audit_files, _source_key, load_world_model_h5_trajectory
 from flow3d.data.dataset import Flow3DH5Dataset, stage1_split_identity
 from flow3d.data.interventions import validated_intervention
+from flow3d.data.normalization import compute_anchor_drift
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.artifact import prepare_frozen_checkpoint
 from stage1.io.checkpoint import (
@@ -500,6 +502,21 @@ def export_evaluation_cache(training_manifest, dataset_dir, output_dir, device="
             checkpoint, contract=parent.contract, cache_index="index.json", output_path="cache_manifest.json")
         staging.rename(out)
     return out / "cache_manifest.json"
+
+
+def extract_sequence_anchors(sequence: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract origin normalization anchor b[0], drift summary, and static geometry from a cached sequence."""
+    if "b" not in sequence:
+        raise PhysicsContractError("sequence is missing 'b' normalization statistics")
+    drift = compute_anchor_drift(np.asarray(sequence["b"], dtype=np.float32))
+    geometry = sequence.get("geometry")
+    geom_arr = np.asarray(geometry, dtype=np.float32) if geometry is not None else None
+    return {
+        "origin_b": drift["origin_b"],
+        "rel_mean_shift": drift["rel_mean_shift"],
+        "log_scale_ratio": drift["log_scale_ratio"],
+        "geometry": geom_arr,
+    }
 
 
 def load_evaluation_cache(eval_manifest, training_manifest, *, source_dir=None):

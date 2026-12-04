@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
@@ -82,6 +82,106 @@ class Flow3DNormStats:
         if arr[4] <= 0 or arr[5] <= 0:
             raise PhysicsContractError("sigma_uvw and sigma_p must be strictly positive")
         return cls(*(float(v) for v in arr), **kwargs)
+
+
+def compute_anchor_drift(b_seq: np.ndarray) -> dict[str, np.ndarray]:
+    """Compute frame-to-frame anchor drift relative to the origin frame b[0].
+
+    Returns:
+      - origin_b: float32 [6] origin statistics [mu_u, mu_v, mu_w, mu_p, sigma_uvw, sigma_p]
+      - rel_mean_shift: float32 [T, 4] relative mean shifts (mu_t - mu_0) / sigma_0
+      - log_scale_ratio: float32 [T, 2] log scale ratios log(sigma_t / sigma_0)
+    """
+    b_arr = np.asarray(b_seq, dtype=np.float64)
+    if b_arr.ndim != 2 or b_arr.shape[0] < 1 or b_arr.shape[1] != 6:
+        raise PhysicsContractError(f"expected b_seq shape (T>=1, 6), got {b_arr.shape}")
+    if not np.all(np.isfinite(b_arr)):
+        raise PhysicsContractError("b_seq contains non-finite values")
+    if np.any(b_arr[:, 4:] <= 0):
+        raise PhysicsContractError("b_seq scales (sigma_uvw, sigma_p) must be strictly positive")
+    origin = b_arr[0]
+    units = np.array([origin[4], origin[4], origin[4], origin[5]], dtype=np.float64)
+    rel_mean_shift = (b_arr[:, :4] - origin[None, :4]) / units[None, :]
+    log_scale_ratio = np.log(b_arr[:, 4:] / origin[None, 4:])
+    return {
+        "origin_b": origin.astype(np.float32),
+        "rel_mean_shift": rel_mean_shift.astype(np.float32),
+        "log_scale_ratio": log_scale_ratio.astype(np.float32),
+    }
+
+
+def _stats_array_6(b: Flow3DNormStats | np.ndarray) -> np.ndarray:
+    if isinstance(b, Flow3DNormStats):
+        return b.as_array().astype(np.float64)
+    arr = np.asarray(b, dtype=np.float64)
+    if arr.shape != (6,):
+        raise PhysicsContractError(f"expected 6 normalization stats, got shape {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise PhysicsContractError("normalization stats contain non-finite values")
+    if arr[4] <= 0 or arr[5] <= 0:
+        raise PhysicsContractError("sigma_uvw and sigma_p must be strictly positive")
+    return arr
+
+
+def _stats_sequence(b: Flow3DNormStats | Sequence[Flow3DNormStats] | np.ndarray, t_len: int) -> np.ndarray:
+    if isinstance(b, Flow3DNormStats):
+        return np.broadcast_to(_stats_array_6(b), (t_len, 6))
+    if isinstance(b, (list, tuple)) and len(b) == t_len and any(isinstance(item, Flow3DNormStats) for item in b):
+        return np.stack([_stats_array_6(item) for item in b], axis=0)
+    arr = np.asarray(b, dtype=np.float64)
+    if arr.shape == (6,):
+        return np.broadcast_to(_stats_array_6(arr), (t_len, 6))
+    if arr.shape != (t_len, 6):
+        raise PhysicsContractError(f"expected b_from/b_to shape ({t_len}, 6) or (6,), got {arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise PhysicsContractError("normalization stats contain non-finite values")
+    if np.any(arr[:, 4:] <= 0):
+        raise PhysicsContractError("sigma_uvw and sigma_p must be strictly positive")
+    return arr
+
+
+def reanchor_normalized_field(
+    norm_field: np.ndarray,
+    b_from: Flow3DNormStats | Sequence[Flow3DNormStats] | np.ndarray,
+    b_to: Flow3DNormStats | Sequence[Flow3DNormStats] | np.ndarray,
+    fluid_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Re-express normalized fields from (mu_from, sigma_from) into (mu_to, sigma_to) coordinates."""
+    nf = np.asarray(norm_field, dtype=np.float64)
+    if nf.ndim not in (4, 5) or nf.shape[-4] != 4:
+        raise PhysicsContractError(f"expected norm_field shape (4,Z,Y,X) or (T,4,Z,Y,X), got {nf.shape}")
+    if not np.all(np.isfinite(nf)):
+        raise PhysicsContractError("norm_field contains non-finite values")
+
+    if nf.ndim == 4:
+        bf = _stats_array_6(b_from)
+        bt = _stats_array_6(b_to)
+        mu_f = bf[:4].reshape(4, 1, 1, 1)
+        sig_f = np.array([bf[4], bf[4], bf[4], bf[5]], dtype=np.float64).reshape(4, 1, 1, 1)
+        mu_t = bt[:4].reshape(4, 1, 1, 1)
+        sig_t = np.array([bt[4], bt[4], bt[4], bt[5]], dtype=np.float64).reshape(4, 1, 1, 1)
+    else:
+        t_len = nf.shape[0]
+        bf_arr = _stats_sequence(b_from, t_len)
+        bt_arr = _stats_sequence(b_to, t_len)
+        mu_f = bf_arr[:, :4].reshape(t_len, 4, 1, 1, 1)
+        sig_f = np.stack([bf_arr[:, 4], bf_arr[:, 4], bf_arr[:, 4], bf_arr[:, 5]], axis=1).reshape(
+            t_len, 4, 1, 1, 1
+        )
+        mu_t = bt_arr[:, :4].reshape(t_len, 4, 1, 1, 1)
+        sig_t = np.stack([bt_arr[:, 4], bt_arr[:, 4], bt_arr[:, 4], bt_arr[:, 5]], axis=1).reshape(
+            t_len, 4, 1, 1, 1
+        )
+
+    out = ((nf * sig_f + (mu_f - mu_t)) / sig_t).astype(np.float32)
+    if fluid_mask is not None:
+        valid = Flow3DNormalizer._extract_valid_fluid_mask(fluid_mask)
+        if valid.shape != out.shape[-3:]:
+            raise PhysicsContractError(
+                f"fluid_mask spatial shape {valid.shape} differs from norm_field {out.shape[-3:]}"
+            )
+        out[..., ~valid] = 0.0
+    return out
 
 
 class Flow3DNormalizer:

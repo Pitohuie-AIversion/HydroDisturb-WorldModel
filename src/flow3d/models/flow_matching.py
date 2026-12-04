@@ -21,6 +21,7 @@ class FlowContext(NamedTuple):
     keys: Tensor
     values: Tensor
     next_b: Tensor
+    delta_b_norm: Tensor | None = None
 
 
 def straight_bridge(source: Tensor, target: Tensor, tau: Tensor) -> tuple[Tensor, Tensor]:
@@ -37,12 +38,22 @@ class FlowMatchingForecaster(nn.Module):
     """History-conditioned velocity in artificial flow time, with one independent noisy source per physical step."""
 
     def __init__(self, channels, history_length=4, width=64, num_heads=4, source_sigma=0.05, ode_steps=4,
-                 candidate_conditions=False, structured_actions=False, history_secant=True):
+                 candidate_conditions=False, structured_actions=False, history_secant=True,
+                 *, dt_normalized_momentum=False, damping_alpha=0.5, streamwise_conv=False,
+                 b_conditioned_delta=False, anti_shortcut=False, history_regime_dropout=0.0,
+                 history_clock_cap: int | None = None):
         super().__init__()
         if not 1 <= history_length <= 4 or not math.isfinite(source_sigma) or source_sigma <= 0:
             raise ValueError("flow matching needs 1–4 history frames and positive finite source noise")
         if not isinstance(ode_steps, int) or ode_steps < 1:
             raise ValueError("Euler step count must be a positive integer")
+        if dt_normalized_momentum and not history_secant:
+            raise ValueError("dt_normalized_momentum requires history_secant=True")
+        if not (
+            history_clock_cap is None
+            or (isinstance(history_clock_cap, int) and not isinstance(history_clock_cap, bool) and history_clock_cap >= 1)
+        ):
+            raise ValueError("history_clock_cap must be None or a positive integer")
         self.channels = channels
         self.history_length = history_length
         self.width = width
@@ -52,9 +63,31 @@ class FlowMatchingForecaster(nn.Module):
         self.candidate_conditions = candidate_conditions
         self.structured_actions = structured_actions
         self.history_secant = history_secant
-        self.conditions = ConditionEncoder(dim=256, candidate_conditions=candidate_conditions,
-                                          structured_actions=structured_actions)
-        self.dynamics = CleanQueryModeRes(channels, history_length, width, num_heads, condition_dim=256)
+        self.dt_normalized_momentum = bool(dt_normalized_momentum)
+        self.damping_alpha = float(damping_alpha)
+        self.streamwise_conv = bool(streamwise_conv)
+        self.b_conditioned_delta = bool(b_conditioned_delta)
+        self.anti_shortcut = bool(anti_shortcut)
+        self.history_regime_dropout = float(history_regime_dropout)
+        self.history_clock_cap = history_clock_cap
+        self.conditions = ConditionEncoder(
+            dim=256,
+            candidate_conditions=candidate_conditions,
+            structured_actions=structured_actions,
+            anti_shortcut=anti_shortcut,
+            history_regime_dropout=history_regime_dropout,
+        )
+        self.dynamics = CleanQueryModeRes(
+            channels,
+            history_length,
+            width,
+            num_heads,
+            condition_dim=256,
+            dt_normalized_momentum=dt_normalized_momentum,
+            damping_alpha=damping_alpha,
+            streamwise_conv=streamwise_conv,
+            b_conditioned_delta=b_conditioned_delta,
+        )
         if candidate_conditions:
             self.history_clock = nn.Linear(1, width, bias=False)
             self.background_condition = nn.Linear(5 * width, width)
@@ -69,12 +102,21 @@ class FlowMatchingForecaster(nn.Module):
             return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
         return nullcontext()
 
-    def context(self, z, b, conditions, origin_times_s, lead, *, clean_input=None):
+    def context(self, z, b, conditions, origin_times_s, lead, *, clean_input=None,
+                regime_drop_mask: Tensor | None = None, dt_prev_ctu: Tensor | None = None):
         if (z.ndim != 6 or b.shape != (*z.shape[:2], 6) or len(conditions) != z.shape[0]
                 or len(origin_times_s) != z.shape[0] or not isinstance(lead, int) or lead < 1):
             raise ValueError("expected a positive lead and matching batched historical z, b and conditions")
         if not torch.isfinite(b).all() or (b[..., 4:] <= 0).any():
             raise ValueError("background history must have finite means and positive scales")
+        if regime_drop_mask is not None and regime_drop_mask.shape != (z.shape[0],):
+            raise ValueError("regime_drop_mask must have shape (batch,)")
+        if dt_prev_ctu is not None and (
+            dt_prev_ctu.shape != (z.shape[0],) or not torch.all(torch.isfinite(dt_prev_ctu) & (dt_prev_ctu > 0))
+        ):
+            raise ValueError("expected finite positive dt_prev_ctu[B]")
+        if regime_drop_mask is None and self.training and self.history_regime_dropout > 0.0:
+            regime_drop_mask = torch.rand(z.shape[0], device=z.device) < self.history_regime_dropout
         dt = z.new_tensor([condition_cadence(c, "dt_ctu", required=True) for c in conditions])
         targets = [t + lead * condition_cadence(c, "dt_phys_s", required=True)
                    for t, c in zip(origin_times_s, conditions)]
@@ -85,17 +127,20 @@ class FlowMatchingForecaster(nn.Module):
                 # A history frame's regime slot can see only its own causal prefix.
                 length = z.shape[1]
                 prefixes = [self.conditions(conditions, clean_input[:, :end], b[:, :end],
-                                            origin_times_s=origin_times_s, target_times_s=targets)
+                                            origin_times_s=origin_times_s, target_times_s=targets,
+                                            regime_drop_mask=regime_drop_mask)
                             for end in range(1, length + 1)]
                 slots = self.dynamics.condition_in(torch.stack(prefixes, dim=1)) + self.dynamics.slot_embedding
-                frame_offsets = torch.arange(lead - length, lead, device=z.device)
+                effective_lead = min(lead, self.history_clock_cap) if self.history_clock_cap is not None else lead
+                frame_offsets = torch.arange(effective_lead - length, effective_lead, device=z.device)
                 clock = self.history_clock((dt[:, None] * frame_offsets)[..., None])
                 clean = self.dynamics.clean_tokens(clean_input, frame_slots=slots, physical_time_embedding=clock)
                 memory = clean.flatten(1, 2)
                 clean_last = clean[:, -1, :-5]
                 b_features = clean_last + self.background_condition(slots[:, -1].flatten(1))[:, None]
             else:
-                tokens = self.conditions(conditions, clean_input, b, origin_times_s=origin_times_s, target_times_s=targets)
+                tokens = self.conditions(conditions, clean_input, b, origin_times_s=origin_times_s,
+                                         target_times_s=targets, regime_drop_mask=regime_drop_mask)
                 clean = self.dynamics.clean_tokens(clean_input)
                 slots = self.dynamics.condition_in(tokens) + self.dynamics.slot_embedding.to(clean.dtype)
                 memory = torch.cat((clean.flatten(1, 2), slots), dim=1)
@@ -104,9 +149,17 @@ class FlowMatchingForecaster(nn.Module):
             next_b = self.dynamics._next_background(b, b_features, dt)
         last = z[:, -1].float()
         previous = z[:, -2].float() if z.shape[1] >= 2 else last
-        increment = last - previous if self.history_secant else torch.zeros_like(last)
+        if not self.history_secant:
+            increment = torch.zeros_like(last)
+        elif self.dt_normalized_momentum:
+            dt_prev = dt.float() if dt_prev_ctu is None else dt_prev_ctu.float()
+            decay = torch.sigmoid(self.dynamics.momentum_logit).float()
+            increment = decay * (dt.float() / dt_prev.clamp_min(1e-6)).view(-1, 1, 1, 1, 1) * (last - previous)
+        else:
+            increment = last - previous
+        delta_b_norm = self.dynamics.compute_delta_b_norm(b, next_b) if self.b_conditioned_delta else None
         return FlowContext(last, increment, clean_last, self.dynamics._heads(keys),
-                           self.dynamics._heads(values), next_b.float())
+                           self.dynamics._heads(values), next_b.float(), delta_b_norm)
 
     def velocity(self, ctx: FlowContext, state: Tensor, tau: Tensor) -> Tensor:
         """The regressor sees history, known conditions, flow time and the current state only."""
@@ -119,7 +172,7 @@ class FlowMatchingForecaster(nn.Module):
             query = ctx.clean_last + self.flow_state(relative) + self.flow_time(time_features)[:, None]
             attention = F.scaled_dot_product_attention(d._heads(d.query(query)), ctx.keys, ctx.values)
             query = query + d.cross_out(attention.transpose(1, 2).reshape_as(query))
-            correction = d.latent_rate(query + d.query_mlp(query)).transpose(1, 2).reshape_as(ctx.last)
+            correction = d.compute_rate(query, ctx.last.shape[-3:], delta_b_norm=ctx.delta_b_norm)
         return ctx.last_increment + correction.float()
 
     def integrate(self, ctx, source):

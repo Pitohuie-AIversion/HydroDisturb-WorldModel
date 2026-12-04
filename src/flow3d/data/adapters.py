@@ -551,7 +551,10 @@ def _inspect_h5(
     load: bool = False,
     normalize: bool = False,
     sdf_clip: float | None = None,
+    history_frames: int = HISTORY_FRAMES,
 ) -> tuple[dict, Flow3DBatch | None]:
+    if isinstance(history_frames, bool) or not isinstance(history_frames, int) or history_frames < 1:
+        raise PhysicsContractError("history_frames must be an integer >= 1")
     if not path.is_file():
         raise _UnverifiedTrajectory("HDF5 file missing")
     if not _has_h5_signature(path):
@@ -609,7 +612,7 @@ def _inspect_h5(
         condition_mask = dict.fromkeys(
             ("reynolds_number", "u0_m_s", "diameter_m", "viscosity_m2_s", "dt_phys_s", "dt_ctu"), True
         )
-        intervention = validated_intervention(row, ts)
+        intervention = validated_intervention(row, ts, history_frames=history_frames)
         boundary_id = row.get(
             "boundary_condition_id",
             attrs.get("boundary_condition_id", SampleProvenance.boundary_condition_id),
@@ -686,7 +689,7 @@ def _inspect_h5(
                 raise PhysicsContractError(f"non-finite fluid value at frame {i}")
             frame[:, ~valid] = 0.0
             samples.append(frame[:, ::4, ::4, ::4].copy())
-            history_digest = digest is not None and i < HISTORY_FRAMES
+            history_digest = digest is not None and i < history_frames
             check_roundtrip = i == 0 or i == n - 1
             if field is not None or history_digest or check_roundtrip:
                 si = denormalize_star_to_si(frame, speed, density, gauge)
@@ -770,8 +773,14 @@ def _inspect_h5(
     )
 
 
-def inspect_world_model_dataset_manifest(dataset_dir: str | Path) -> dict[str, Any]:
+def inspect_world_model_dataset_manifest(
+    dataset_dir: str | Path,
+    *,
+    history_frames: int = HISTORY_FRAMES,
+) -> dict[str, Any]:
     """Admit manifest candidates only after provenance, timestamp, geometry and payload checks."""
+    if isinstance(history_frames, bool) or not isinstance(history_frames, int) or history_frames < 1:
+        raise PhysicsContractError("history_frames must be an integer >= 1")
     directory = Path(dataset_dir)
     manifest, tier, audit = _audit_files(directory)
     eligible, unverified, quarantined = [], [], []
@@ -791,7 +800,7 @@ def inspect_world_model_dataset_manifest(dataset_dir: str | Path) -> dict[str, A
         try:
             ancestor, status = _admit_manifest_row(row, manifest, tier, audit)
             record["tier1_limit_cycle_status"] = status
-            details, _ = _inspect_h5(directory / name, row, ancestor, status)
+            details, _ = _inspect_h5(directory / name, row, ancestor, status, history_frames=history_frames)
         except _ExcludedTrajectory as exc:
             quarantined.append(dict(record, status="QUARANTINED", quarantine_reasons=[str(exc)]))
         except _UnverifiedTrajectory as exc:
@@ -821,7 +830,9 @@ def inspect_world_model_dataset_manifest(dataset_dir: str | Path) -> dict[str, A
         "quarantined_count": len(quarantined),
         "quarantined_trajectories": quarantined,
         "required_candidate_failure_count": failures,
-        "intervention_pairs": paired_branch_report(manifest.get("trajectories", []), eligible),
+        "intervention_pairs": paired_branch_report(
+            manifest.get("trajectories", []), eligible, history_frames=history_frames
+        ),
         "tier1_passed_trajectory_count": sum(t["tier1_stability_passed"] for t in eligible),
         "max_supported_rollout_horizon_from_L4": max_h,
         "h100_rollout_status": "WINDOW_AVAILABLE" if max_h >= 100 else "INSUFFICIENT_VERIFIED_FRAMES",
@@ -841,8 +852,11 @@ def load_world_model_h5_trajectory(
     sdf_clip: float | None = 8.0,
     check_rank_degeneracy: bool = True,
     normalize: bool = True,
+    history_frames: int = HISTORY_FRAMES,
 ) -> tuple[Flow3DBatch, dict[str, Any]]:
     """Load the certified source trajectory in SI. Overrides assert metadata agreement."""
+    if isinstance(history_frames, bool) or not isinstance(history_frames, int) or history_frames < 1:
+        raise PhysicsContractError("history_frames must be an integer >= 1")
     path = Path(h5_path)
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -868,7 +882,8 @@ def load_world_model_h5_trajectory(
             raise PhysicsContractError(f"provided {key} differs from manifest")
     # check_rank_degeneracy remains accepted for callers; the shared admission check is mandatory.
     details, batch = _inspect_h5(
-        path, row, ancestor, status, load=True, normalize=normalize, sdf_clip=sdf_clip
+        path, row, ancestor, status, load=True, normalize=normalize, sdf_clip=sdf_clip,
+        history_frames=history_frames,
     )
     assert batch is not None
     return batch, details

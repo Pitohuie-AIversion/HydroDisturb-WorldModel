@@ -11,7 +11,13 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from flow3d.contracts import FORBIDDEN_FUTURE_CONDITION_KEYS, Flow3DConditions, action_descriptors, condition_cadence
+from flow3d.contracts import (
+    FORBIDDEN_FUTURE_CONDITION_KEYS,
+    Flow3DConditions,
+    action_descriptors,
+    action_times_tolerance,
+    condition_cadence,
+)
 
 
 SLOTS = ("text", "physics", "step", "action", "regime")
@@ -26,9 +32,35 @@ def _numeric(row, key, transform=float):
     if not _available(row, key) or row.get(key) is None:
         return [0.0, 0.0]
     value = float(row[key])
-    if not math.isfinite(value) or (key != "u0_m_s" and value <= 0):
+    if not math.isfinite(value):
+        raise ValueError(f"invalid physical condition {key}")
+    if (key == "reynolds_number" and value == 0.0 and _available(row, "u0_m_s")
+            and row.get("u0_m_s") is not None and float(row["u0_m_s"]) == 0.0):
+        return [0.0, 0.0]
+    if key != "u0_m_s" and value <= 0:
         raise ValueError(f"invalid physical condition {key}")
     return [1.0, transform(value)]
+
+
+def _anti_shortcut_physics(row):
+    known_u0 = _available(row, "u0_m_s") and row.get("u0_m_s") is not None
+    u0 = float(row["u0_m_s"]) if known_u0 else 0.0
+    if known_u0 and not math.isfinite(u0):
+        raise ValueError("invalid physical condition u0_m_s")
+    known_re = _available(row, "reynolds_number") and row.get("reynolds_number") is not None
+    re = float(row["reynolds_number"]) if known_re else 0.0
+    if known_re and (not math.isfinite(re) or (re <= 0 and not (known_u0 and abs(u0) == 0.0 and re == 0.0))):
+        raise ValueError("invalid physical condition reynolds_number")
+    dt_ctu = condition_cadence(row, "dt_ctu")
+    known_dt_ctu = dt_ctu is not None
+    return [
+        float(known_re),
+        (math.log10(re) - 5.0) / 2.0 if (known_re and re > 0) else 0.0,
+        float(known_dt_ctu),
+        float(dt_ctu) if known_dt_ctu else 0.0,
+        math.log10(dt_ctu) if known_dt_ctu else 0.0,
+        1.0 if (known_u0 and abs(u0) == 0.0) else 0.0,
+    ]
 
 
 def _symbol(label):
@@ -56,8 +88,11 @@ def _action(row, origin, target, structured_actions):
             or not np.isfinite(times).all() or not np.isfinite(values).all() or np.any(np.diff(times) <= 0)):
         raise ValueError("invalid action schedule")
     # Schedules are sampled on the CFD time axis. Do not silently extrapolate a hold.
+    dt_phys = condition_cadence(row, "dt_phys_s")
+    tol = action_times_tolerance(times, target, dt_phys_s=dt_phys)
+    if target < times[0] - tol or target > times[-1] + tol:
+        return missing
     i = int(np.argmin(np.abs(times - target)))
-    tol = 2 * np.finfo(np.float32).eps * max(abs(target), 1.0)
     if abs(times[i] - target) > tol:
         return missing
     features = [1.0, float(values[i]), *_symbol(metadata["action_channel"]), *_symbol(metadata["action_unit"])]
@@ -70,7 +105,7 @@ def _action(row, origin, target, structured_actions):
     return features
 
 
-def _exogenous(row, origin, target, structured_actions):
+def _exogenous(row, origin, target, structured_actions, anti_shortcut=False):
     if isinstance(row, Flow3DConditions):
         row = row.to_dict()
     if not isinstance(row, Mapping) or not math.isfinite(origin) or not math.isfinite(target) or target < origin:
@@ -91,8 +126,11 @@ def _exogenous(row, origin, target, structured_actions):
                 if not math.isfinite(re_text) or re_text <= 0:
                     raise ValueError("invalid Reynolds number in structured text")
                 text[1:] = [1.0, math.log10(re_text)]
-    physics = (_numeric(row, "reynolds_number", math.log10) + _numeric(row, "u0_m_s")
-               + _numeric(row, "diameter_m") + _numeric(row, "viscosity_m2_s", lambda nu: nu * 1e6))
+    if anti_shortcut:
+        physics = _anti_shortcut_physics(row)
+    else:
+        physics = (_numeric(row, "reynolds_number", math.log10) + _numeric(row, "u0_m_s")
+                   + _numeric(row, "diameter_m") + _numeric(row, "viscosity_m2_s", lambda nu: nu * 1e6))
     step = []
     for key in ("dt_phys_s", "dt_ctu"):
         cadence = condition_cadence(row, key)
@@ -107,29 +145,41 @@ class ConditionEncoder(nn.Module):
     forecast issue time, even on later rollout steps. Regime uses only the passed history.
     """
 
-    def __init__(self, dim: int = 256, *, candidate_conditions: bool = False, structured_actions: bool = False):
+    def __init__(self, dim: int = 256, *, candidate_conditions: bool = False, structured_actions: bool = False,
+                 anti_shortcut: bool = False, history_regime_dropout: float = 0.0):
         super().__init__()
         if dim < 1:
             raise ValueError("condition embedding size must be positive")
+        if not math.isfinite(history_regime_dropout) or not 0.0 <= history_regime_dropout < 1.0:
+            raise ValueError("history_regime_dropout must be in [0.0, 1.0)")
         self.candidate_conditions = candidate_conditions
         if structured_actions and not candidate_conditions:
             raise ValueError("structured actions require candidate conditions")
         self.structured_actions = structured_actions
+        self.anti_shortcut = bool(anti_shortcut)
+        self.history_regime_dropout = float(history_regime_dropout)
         if candidate_conditions:
             from flow3d.models.clip_text import FrozenCLIPPrompts
             self.clip_prompts = FrozenCLIPPrompts()
-        widths = (513, 28, 4, 25 if structured_actions else 18, 16) if candidate_conditions else (3, 8, 4, 18, 16)
+        physics_width = 6 if self.anti_shortcut else 8
+        if candidate_conditions:
+            widths = (513, physics_width + 20, 4, 25 if structured_actions else 18, 16)
+        else:
+            widths = (3, physics_width, 4, 18, 16)
         self.projections = nn.ModuleList(nn.Linear(width, dim) for width in widths)
 
     def forward(self, conditions: Sequence[Mapping | Flow3DConditions], history_z: Tensor, history_b: Tensor,
-                *, origin_times_s: Sequence[float], target_times_s: Sequence[float]) -> Tensor:
+                *, origin_times_s: Sequence[float], target_times_s: Sequence[float],
+                regime_drop_mask: Tensor | None = None) -> Tensor:
         if history_z.ndim not in (4, 6) or not 1 <= history_z.shape[1] <= 4:
             raise ValueError("expected z[B,L,S,C] or z[B,L,C,Z,Y,X] with 1..4 history frames")
         batch, length = history_z.shape[:2]
         if (not batch or history_b.shape != (batch, length, 6) or len(conditions) != batch
                 or len(origin_times_s) != batch or len(target_times_s) != batch):
             raise ValueError("condition batch dimensions must match the history")
-        rows = [_exogenous(row, float(origin), float(target), self.structured_actions)
+        if regime_drop_mask is not None and regime_drop_mask.shape != (batch,):
+            raise ValueError("regime_drop_mask must have shape (batch,)")
+        rows = [_exogenous(row, float(origin), float(target), self.structured_actions, self.anti_shortcut)
                 for row, origin, target in zip(conditions, origin_times_s, target_times_s)]
         dtype = self.projections[0].weight.dtype
         external = [torch.tensor(slot, device=history_z.device, dtype=dtype) for slot in zip(*rows)]
@@ -163,4 +213,10 @@ class ConditionEncoder(nn.Module):
         b = torch.sign(b) * torch.log1p(b.abs())
         summary = torch.cat((b, z_mean[..., None], z_rms[..., None]), dim=-1)
         regime = torch.cat((summary[:, -1], (summary[:, -1] - summary[:, 0]) / max(1, length - 1)), dim=-1)
+        if regime_drop_mask is not None:
+            drop = regime_drop_mask.to(dtype=regime.dtype, device=regime.device)
+            regime = regime * (1.0 - drop[:, None])
+        elif self.training and self.history_regime_dropout > 0.0:
+            drop = (torch.rand(batch, device=regime.device) < self.history_regime_dropout).to(dtype=regime.dtype)
+            regime = regime * (1.0 - drop[:, None])
         return torch.stack([layer(x) for layer, x in zip(self.projections, [*external, regime.to(dtype)])], dim=1)
