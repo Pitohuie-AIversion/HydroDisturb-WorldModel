@@ -3,7 +3,13 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import sys
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 from flow3d.cli.train_flow_matching import publish
 
@@ -130,7 +136,8 @@ def registration(root):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root",type=Path,default=Path("/root/autodl-tmp/model"))
+    default_archive = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
+    parser.add_argument("--archive-root", type=Path, default=default_archive)
     args=parser.parse_args()
     root=args.archive_root.resolve()
     out=root/"g26_public_long_rollout/study_design.json"

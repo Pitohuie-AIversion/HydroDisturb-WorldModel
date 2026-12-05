@@ -1,4 +1,9 @@
 """Evaluate a frozen Head-B/FM pair with a newly fitted or previously registered independent probe."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from copy import deepcopy
 import os
@@ -22,7 +27,7 @@ from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
 from flow3d.training.probe import physics_probe_targets
 from stage1.io.checkpoint import sha256_file
-from run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, frame_sample, probe_rmse, read, write
+from scripts.run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, frame_sample, probe_rmse, read, write
 
 DEVICE = torch.device("cuda:0")
 HISTORY, HORIZON = 4, 10
@@ -311,7 +316,7 @@ def assess(case, codec, model, probe, means, seed, *, compare_wall=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     parser.add_argument("--candidates", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--clip-weights", type=Path)

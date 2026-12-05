@@ -11,8 +11,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[1]
-RUN = Path("/root/autodl-tmp/model/g52_stage2_full")
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+PROJECT = _PROJECT_ROOT
+RUN = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model")) / "g52_stage2_full"
 ERRORS = ("velocity_vector_rmse_m_s", "pressure_rmse_pa", "wall_normal_velocity_rmse_m_s")
 
 
@@ -44,9 +48,9 @@ def evaluate_score(summary, protocol):
                     raise ValueError(f"Invalid persistence error for {case} at H{key}: {metric}")
                 logs[metric].append(math.log(max(values["forecast"][metric] / ref, 1e-12)))
             energy = row["energy"][key]
-            actual = energy["truth"]["fluctuation_m2_s2"]
-            predicted = energy["forecast_mean_field"]["fluctuation_m2_s2"]
-            logs["fluctuation_energy_mismatch_factor"].append(abs(math.log(predicted / actual)))
+            actual = max(float(energy["truth"]["fluctuation_m2_s2"]), 1e-12)
+            predicted = max(float(energy["forecast_mean_field"]["fluctuation_m2_s2"]), 1e-12)
+            logs["fluctuation_energy_mismatch_factor"].append(abs(math.log(max(predicted / actual, 1e-12))))
     components = {key: math.exp(statistics.mean(values)) for key, values in logs.items()}
     score = math.exp(statistics.mean(map(math.log, components.values())))
     if not math.isfinite(score):

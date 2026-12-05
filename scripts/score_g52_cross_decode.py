@@ -3,19 +3,24 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 
-import evaluate_g52_stage2 as panel
-from evaluate_g21_stage2 import scores
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import scripts.evaluate_g52_stage2 as panel
+from scripts.evaluate_g21_stage2 import scores
 from flow3d.cli.predict_from_history import encode_history
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
 
 RUN = panel.RUN
@@ -131,8 +136,11 @@ def run():
     model, meta = load_flow_matching(checkpoint,panel.DEVICE)
     assert meta["codec_sha256"] == identity["codec_sha256"] and model.ode_steps == 4 and not model.history_secant
     model.requires_grad_(False)
-    payload = torch.load(identity["codec"],map_location="cpu",mmap=True,weights_only=False)
-    codec = _model_from_payload(payload,panel.DEVICE)
+    codec_path = Path(identity["codec"])
+    payload = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=identity["codec_sha256"]
+    )
+    codec = _model_from_payload(payload, panel.DEVICE)
     contract = payload["contract"]
     del payload
     provenance = dict(selected_epoch=best["epoch"],checkpoint_sha256=identity["model_sha256"],

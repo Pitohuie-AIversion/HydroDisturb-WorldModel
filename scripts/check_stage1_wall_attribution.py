@@ -1,4 +1,9 @@
 """Diagnose frozen Stage 1 cylinder-wall reconstruction on both complete public development trajectories."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 
 import argparse
 import json
@@ -19,8 +24,8 @@ from flow3d.models import heads
 from flow3d.physics import cylinder_wall, operators, torch_operators, wall_layers
 from stage1.io.manifest import sha256_file
 
-import run_architecture_probe_pipeline
-from check_cylinder_wall_flux import PUBLIC_CASES, development_source, verified
+import scripts.run_architecture_probe_pipeline as run_architecture_probe_pipeline
+from scripts.check_cylinder_wall_flux import PUBLIC_CASES, development_source, verified
 
 
 def registered_cases(plan, index, registration, candidate):

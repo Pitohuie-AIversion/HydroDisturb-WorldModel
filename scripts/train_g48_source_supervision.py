@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
+import sys
 from time import monotonic
 
 import numpy as np
@@ -11,20 +12,24 @@ import torch
 import torch.nn.functional as F
 import yaml
 
-from check_g43_rollout_design import PROJECT, check_sources
-from evaluate_g43_rollout import DEFAULT, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import PROJECT, check_sources, resolve_repo_path
+from scripts.evaluate_g43_rollout import DEFAULT, read, save
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.models.flow_matching import FlowMatchingForecaster
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file, sha256_json
-from train_g43_rollout import TrainingInputs, save_checkpoint, verified_checkpoint
-from train_g45_stop_sigma import TerminalCodec
-from verify_candidate_resume import model_state_sha256
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from scripts.train_g43_rollout import TrainingInputs, save_checkpoint, verified_checkpoint
+from scripts.train_g45_stop_sigma import TerminalCodec
+from scripts.verify_candidate_resume import model_state_sha256
 
 DESIGN = PROJECT / "configs/flow3d/g48_h2_source_supervision.yaml"
 SPEC = yaml.safe_load(DESIGN.read_bytes())
-ROOT = Path(SPEC["output"])
-CONTROL = Path(SPEC["control"]["root"])
+ROOT = resolve_repo_path(SPEC["output"])
+CONTROL = resolve_repo_path(SPEC["control"]["root"])
 ARM = SPEC["candidate"]["arm"]
 OLD = SPEC["control"]["arm"]
 WEIGHT = float(SPEC["candidate"]["h2_source_weight"])
@@ -51,6 +56,9 @@ class _EulerSource:
     def integrate(self, ctx, source):
         self.first = True
         return FlowMatchingForecaster.integrate(self, ctx, source)
+
+    def __getattr__(self, name):
+        return getattr(self.model, name)
 
 
 def h2_objective(model, z, b, conditions, times, generators, *, decode_si, target_si, mask,
@@ -92,6 +100,9 @@ def train(cfg, ref, paths, data, wrapped, codec_hash):
     assert model.history_secant and parent["optimizer_sha256"] == ref["bindings"]["parent_optimizer_sha256"]
     assert parent["checkpoint_sha256"] == ref["bindings"]["parent_checkpoint_sha256"]
     model.history_secant = False
+    clock_cap = tuning.get("history_clock_cap", 2)
+    if clock_cap is not None:
+        model.history_clock_cap = int(clock_cap)
     bindings = {**ref["bindings"], "arm": ARM, "registered_design_sha256": sha256_file(DESIGN),
                 "training_code_sha256": sha256_file(__file__), "control_checkpoint_sha256": ref["checkpoint_sha256"],
                 "control_training_code_sha256": ref["bindings"]["training_code_sha256"], "h2_source_weight": WEIGHT}
@@ -103,7 +114,7 @@ def train(cfg, ref, paths, data, wrapped, codec_hash):
     dest = ROOT / "train" / ARM
     dest.mkdir(parents=True, exist_ok=True)
     meta = {**ref["metadata"], "format":"flow3d.g48.source_supervision.v1", "training_arm": ARM,
-            "h2_source_weight": WEIGHT}
+            "h2_source_weight": WEIGHT, "history_secant": False, "history_clock_cap": model.history_clock_cap}
     records, prior_secs, peak = [], 0., 0
     with (dest/".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -198,7 +209,10 @@ def verify(ref):
 def main():
     cfg, ref = setup()
     paths = check_sources(cfg)
-    codec = _model_from_payload(torch.load(paths["codec"],map_location="cpu",mmap=True,weights_only=False),"cuda")
+    codec_payload = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )
+    codec = _model_from_payload(codec_payload, "cuda")
     codec.head.p_proj.load_state_dict(torch.load(paths["pressure_head"],map_location="cpu",weights_only=True))
     codec_hash = model_state_sha256(codec.state_dict())
     assert codec_hash == ref["frozen_calibrated_codec_state_sha256"] and all(not p.requires_grad for p in codec.parameters())

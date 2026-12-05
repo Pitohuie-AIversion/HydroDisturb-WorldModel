@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -11,7 +12,12 @@ import numpy as np
 import torch
 import yaml
 
-from evaluate_g43_rollout import (
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import (
     DEFAULT, DEVICE, archived_re500k_inputs, average_dict, digest, encode_history, frame, mean_rms,
     read, save, scores, sha256_file,
 )
@@ -19,11 +25,12 @@ from flow3d.data.latent_cache import _model_from_payload
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
+from stage1.io.checkpoint import CheckpointManager
 
 LEADS = (2, 10, 45)
 MEMBERS = tuple(range(9100, 9116))
 LABELS = ("native", *(f"H{h}_{component}" for h in LEADS for component in ("z", "b")))
-ARCHIVE = Path("/root/autodl-tmp/model")
+ARCHIVE = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
 OLD = ARCHIVE / "g43_rollout_design"
 OUT = ARCHIVE / "g44_stage2_feedback/interventions"
 
@@ -191,11 +198,14 @@ def run(out):
     model,meta=load_flow_matching(ckpt,DEVICE); model.eval().requires_grad_(False)
     assert meta["optimizer_updates"]==540 and model.ode_steps==4 and model.candidate_conditions
     for key in ("codec","pressure_head"):
-        assert sha256_file(sources[key]["path"]) == sources[key]["sha256"]
+        assert sha256_file(resolve_repo_path(sources[key]["path"])) == sources[key]["sha256"]
     assert meta["codec_sha256"] == sources["codec"]["sha256"]
-    payload=torch.load(sources["codec"]["path"],map_location="cpu",weights_only=False,mmap=True)
+    codec_path = resolve_repo_path(sources["codec"]["path"])
+    payload=CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=sources["codec"]["sha256"]
+    )
     codec=_model_from_payload(payload,DEVICE)
-    codec.head.p_proj.load_state_dict(torch.load(sources["pressure_head"]["path"],map_location="cpu",weights_only=True))
+    codec.head.p_proj.load_state_dict(torch.load(resolve_repo_path(sources["pressure_head"]["path"]),map_location="cpu",weights_only=True))
     cases={}
     registered={"re40k":[752,776,801],"re500k":[1052,1076,1101]}
     assert cfg["development"]["origins"]==registered
@@ -207,7 +217,7 @@ def run(out):
             binding=read(base/"manifest.json"); geom=np.load(base/"geometry.npy")
             assert digest(geom)==binding["geometry_sha256"]
         rows=[]
-        with h5py.File(Path(sources["re3m_full_h5"]["path"]).parent/f"{case}_wm_full_trajectory.h5","r") as h5:
+        with h5py.File(resolve_repo_path(sources["re3m_full_h5"]["path"]).parent/f"{case}_wm_full_trajectory.h5","r") as h5:
             for issue in issues:
                 rows.append(inspect(case,issue,cfg,model,codec,payload["contract"],geom,binding,h5,model_sha,out))
         cases[case]=dict(issues=issues,metrics={k:mean_rms([r["metrics"][k] for r in rows]) for k in LABELS},

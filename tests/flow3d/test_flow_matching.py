@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -62,6 +64,65 @@ def test_two_step_fit_train_only_and_registered_checkpoint(tmp_path):
         assert torch.equal(a,b)
     with pytest.raises(FileExistsError):
         save_flow_matching(model, path, metadata)
+
+
+def test_archived_g52_h2_clock_is_restored_without_rewriting_weights(tmp_path):
+    registered = FlowMatchingForecaster(
+        8, width=12, num_heads=2, candidate_conditions=True, structured_actions=True,
+        history_secant=False, history_clock_cap=2,
+    ).eval()
+    digest = "cf290d2d9220184f5b6809b91b0992986f8c8e6fe061a49751c7d4d9f9ede03e"
+    metadata = {
+        "format": "flow3d.g52.stage2.v1", "source_code": {"train_g52_stage2.py": digest},
+        "training_secant": False, "history_clock_cap": 2,
+        "ode_steps": 4, "source_sigma": .05, "member_seeds": [9100],
+    }
+    path = tmp_path / "forecaster.pt"
+    save_flow_matching(registered, path, metadata)
+    payload = torch.load(path, map_location="cpu", weights_only=True)
+    del payload["config"]["history_clock_cap"]  # Shape of the archived G52 checkpoint.
+    torch.save(payload, path)
+    before = sha256(path.read_bytes()).digest()
+    restored, stored = load_flow_matching(path)
+    assert restored.history_clock_cap == 2 and stored == metadata
+    assert sha256(path.read_bytes()).digest() == before
+    actual, expected = restored.state_dict(), registered.state_dict()
+    assert actual.keys() == expected.keys()
+    for key, value in expected.items():
+        if isinstance(value, torch.Tensor):
+            assert torch.equal(actual[key], value), key
+        else:
+            assert actual[key] == value, key
+    z = torch.randn(1, 4, 8, 1, 1, 1)
+    b = torch.rand(1, 4, 6) + .5
+    fields = (z, b, [{"dt_phys_s": .05, "dt_ctu": .1}], [0.], 100)
+    torch.testing.assert_close(
+        restored.sample_step(*fields, [torch.Generator().manual_seed(9100)]),
+        registered.sample_step(*fields, [torch.Generator().manual_seed(9100)]), rtol=0, atol=0,
+    )
+    for config_changes, metadata_changes in (
+        ({}, {"format": "unregistered"}),
+        ({}, {"source_code": {}}),
+        ({}, {"source_code": {"train_g52_stage2.py": "other"}}),
+        ({"history_clock_cap": None}, {}),
+        ({"history_clock_cap": 3}, {}),
+        ({"history_clock_cap": 2}, {"history_clock_cap": 2.0}),
+        ({}, {"history_clock_cap": True}),
+        ({}, {"history_clock_cap": 2.0}),
+        ({}, {"history_clock_cap": 3}),
+        ({}, {"history_clock_cap": None}),
+        ({"history_secant": True}, {}),
+        ({}, {"training_secant": True}),
+    ):
+        torch.save(
+            {**payload, "config": {**payload["config"], **config_changes},
+             "metadata": {**metadata, **metadata_changes}}, path,
+        )
+        with pytest.raises(ValueError, match="history_clock_cap"):
+            load_flow_matching(path)
+    registered.history_clock_cap = None
+    with pytest.raises(ValueError, match="history_clock_cap"):
+        save_flow_matching(registered, tmp_path / "bad_save.pt", metadata)
 
 
 def test_fixed_history_pairs_actual_initialization_and_windows_across_codecs(monkeypatch):

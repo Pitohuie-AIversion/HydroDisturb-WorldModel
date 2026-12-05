@@ -173,3 +173,49 @@ def test_history_secant_switch_applies_to_bridge_and_euler_and_survives_reload(m
     assert restored.history_secant is False
     ctx = restored.context(z[:, :4], b[:, :4], cond, [0.], 1)
     assert torch.count_nonzero(ctx.last_increment) == 0
+
+
+def test_paired_eight_step_rollout_changes_only_the_history_after_step_four(monkeypatch):
+    torch.manual_seed(51)
+    model = FlowMatchingForecaster(8, width=12, num_heads=2, candidate_conditions=True)
+    z = torch.randn(1, 12, 8, 1, 2, 2)
+    b = torch.rand(1, 12, 6) + 1
+    fields = [torch.randn(1, 4, 1, 2, 2) for _ in range(2)]
+    captured = []
+    context = model.context
+
+    def capture(hz, hb, conditions, times, lead, **kwargs):
+        captured.append((hz.detach().clone(), hb.detach().clone()))
+        return context(hz, hb, conditions, times, lead, **kwargs)
+
+    monkeypatch.setattr(model, "context", capture)
+
+    def run(resets):
+        captured.clear()
+        decoded = []
+
+        def decode(zp, bp):
+            decoded.append(zp)
+            return zp[:, :4] + bp[:, :4, None, None, None]
+
+        loss = rollout_objective(
+            model, z, b, [{"dt_phys_s": .05, "dt_ctu": .1}], [1.], 8,
+            torch.Generator().manual_seed(6), torch.Generator().manual_seed(7),
+            arm="B", supervised_leads=range(1, 9), target_si=fields[1],
+            intermediate_si_targets={4: fields[0]}, refresh_after=resets,
+            decode_si=decode, fluid_mask=torch.ones_like(fields[0][:, 0]), trace=True,
+        )
+        assert len(decoded) == 2
+        grads = torch.autograd.grad(loss.physical, decoded)
+        assert all(torch.isfinite(g).all() and g.norm() > 0 for g in grads)
+        return list(captured), loss.states
+
+    free, states = run(())
+    reset, _ = run((4,))
+    for before, other in zip(free[:4], reset[:4], strict=True):
+        for lhs, rhs in zip(before, other, strict=True):
+            torch.testing.assert_close(lhs, rhs, rtol=0, atol=0)
+    for i, truth in enumerate((z, b)):
+        torch.testing.assert_close(reset[4][i], truth[:, 4:8], rtol=0, atol=0)
+        torch.testing.assert_close(free[4][i], torch.stack([pair[i] for pair in states[:4]], dim=1))
+        assert not torch.equal(reset[4][i], free[4][i])

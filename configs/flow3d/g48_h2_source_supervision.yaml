@@ -1,7 +1,7 @@
 schema: flow3d.g48.h2-source-supervision.v1
-output: /root/autodl-tmp/model/g48_h2_source_supervision
+output: artifacts/model/g48_h2_source_supervision
 control:
-  root: /root/autodl-tmp/model/g45_velocity_scale_gradient
+  root: artifacts/model/g45_velocity_scale_gradient
   arm: B_stop_sigma
   checkpoint_sha256: d80d2fa98a4666ac2260de3eb4cb7931c77da73503b8ef792506a38cd3b1217e
   training_receipt_sha256: 493774b9028ad0e27e7d568ac302e17b4899e3c7b10d131c9d28388133faf659

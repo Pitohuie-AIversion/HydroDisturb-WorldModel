@@ -1,4 +1,9 @@
 """Score native H50/H100 forecasts on the registered sparse Re=500k development observations."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import fcntl
 import math
@@ -9,16 +14,16 @@ import h5py
 import numpy as np
 import torch
 
-from evaluate_g21_stage2 import load_control_models, scores, tensor_digest
+from scripts.evaluate_g21_stage2 import load_control_models, scores, tensor_digest
 from flow3d.cli.forecast import decode_frame, forecast_latents
 from flow3d.cli.predict_from_history import encode_history
 from flow3d.data.schema import convert_h5_6channel_to_field_and_geometry, denormalize_star_to_si
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
-from register_g26_long_rollout import CASE, CODEC_SHA, LEADS, METRICS, registration
-from run_architecture_probe_pipeline import read
+from scripts.register_g26_long_rollout import CASE, CODEC_SHA, LEADS, METRICS, registration
+from scripts.run_architecture_probe_pipeline import read
 from stage1.io.checkpoint import sha256_file, sha256_json
-from train_g22_mode_res import register, verify_arm
+from scripts.train_g22_mode_res import register, verify_arm
 
 RUN = "g26_public_long_rollout"
 STUDY_SHA = "9859d91dc1a5db6d1b28e311a076062e2ad242d32d0103af4526124d5b666769"
@@ -250,7 +255,7 @@ def evaluate(root, prepared, weights):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("check", "run"))
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(__import__("os").environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     args = parser.parse_args(argv)
     root = args.archive_root.resolve()
     run = root / RUN

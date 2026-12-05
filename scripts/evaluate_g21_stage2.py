@@ -1,4 +1,9 @@
 """Score frozen G21 and historical controls on common convective and native clocks."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from copy import deepcopy
 from hashlib import sha256
@@ -8,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from check_candidate_development import DEVICE, HISTORY, STARTS, authenticated, si_scores
-from evaluate_matched_stage1 import DEV_CASES, load_arm
+from scripts.check_candidate_development import DEVICE, HISTORY, STARTS, authenticated, si_scores
+from scripts.evaluate_matched_stage1 import DEV_CASES, load_arm
 from flow3d.cli.forecast import decode_frame, forecast_latents
 from flow3d.cli.predict_from_history import encode_history, load_encoder
 from flow3d.models.clip_text import CLIP_SHA256
@@ -17,9 +22,9 @@ from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
 from flow3d.training.forecast import load_forecaster
-from run_architecture_probe_pipeline import read, write
+from scripts.run_architecture_probe_pipeline import read, write
 from stage1.io.checkpoint import sha256_file
-from train_g21_stage2 import ARMS, registered_study, verify_arm
+from scripts.train_g21_stage2 import ARMS, registered_study, verify_arm
 
 
 COMMON_ISSUES = (9, 14, 19)
@@ -373,7 +378,7 @@ def load_trained_models(run, models, hashes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--controls-only", action="store_true")
     args = parser.parse_args()

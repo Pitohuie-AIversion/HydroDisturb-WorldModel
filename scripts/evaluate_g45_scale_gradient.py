@@ -3,16 +3,23 @@
 import argparse
 import fcntl
 import importlib.util
+import os
 from pathlib import Path
+import sys
 
-import evaluate_g43_rollout as native
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import scripts.evaluate_g43_rollout as native
 import numpy as np
 import yaml
-from evaluate_g44_feedback import PRESSURE, SEEDS, WALL
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g44_feedback import PRESSURE, SEEDS, WALL
 
 from stage1.io.checkpoint import sha256_file
 
-ROOT = Path("/root/autodl-tmp/model/g45_velocity_scale_gradient")
+ROOT = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model")) / "g45_velocity_scale_gradient"
 CONTROL = ROOT.parent / "g44_stage2_feedback"
 ARM = "B_stop_sigma"
 DESIGN = native.PROJECT / "configs/flow3d/g45_velocity_scale_gradient.yaml"
@@ -26,7 +33,7 @@ def prepare(root):
     protocol = native.read(reference)
     design = yaml.safe_load(DESIGN.read_bytes())
     control = design["control"]
-    assert Path(control["root"]) == CONTROL and control["arm"] == "B_off"
+    assert resolve_repo_path(control["root"]) == CONTROL and control["arm"] == "B_off"
     assert (
         sha256_file(CONTROL / "eval/B_off/summary.json")
         == control["eval_summary_sha256"]

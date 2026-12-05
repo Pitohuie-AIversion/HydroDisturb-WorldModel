@@ -1,4 +1,9 @@
 """Stage 1 training of the registered G27 prefix arm on the G17 optimizer-slot schedule."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 from collections import Counter
 import math
 from pathlib import Path
@@ -10,13 +15,13 @@ from torch.utils.data import DataLoader, Sampler
 from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.training.artifact import build_stage1_contract
 from flow3d.training.trainer import Flow3DStage1Trainer
-from run_architecture_probe_pipeline import isolated_gradients, read, stage1_samples, write
-from run_g25_stage1_seed_repeats import check
+from scripts.run_architecture_probe_pipeline import isolated_gradients, read, stage1_samples, write
+from scripts.run_g25_stage1_seed_repeats import check
 from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
-from train_g22_mode_res import register
-from train_matched_stage1 import TEMPLATE, arm_config, initial_model
-from verify_candidate_resume import model_state_sha256
-from verify_matched_head_budget import expected_frame_orders
+from scripts.train_g22_mode_res import register
+from scripts.train_matched_stage1 import TEMPLATE, arm_config, initial_model
+from scripts.verify_candidate_resume import model_state_sha256
+from scripts.verify_matched_head_budget import expected_frame_orders
 
 ARM = 'rms_b'
 TAIL = 're200k_wm_50steps.h5'

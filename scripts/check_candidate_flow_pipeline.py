@@ -3,6 +3,11 @@
 Run against a fresh output directory. Short train windows check wiring and
 gradients. Its checkpoints are engineering fixtures, separate from accuracy candidates.
 """
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from copy import deepcopy
 from functools import partial
@@ -161,7 +166,7 @@ def train_codec(parent, train, dataset_dir, output, resume_codec=None):
 
 
 def _train_codec(parent, train, dataset_dir, output, resume_codec):
-    from verify_candidate_resume import verify_candidate_resume
+    from scripts.verify_candidate_resume import verify_candidate_resume
 
     manifest = json.loads((parent / "cache_manifest.json").read_text())
     payload = CheckpointManager(parent).verify_checkpoint(parent / manifest["checkpoint"], manifest["checkpoint_sha256"])
@@ -462,7 +467,7 @@ def reload_shard(out, role, manifest, index, expected):
 def main():
     code_sha256 = sha256_file(Path(__file__))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--clip-weights", type=Path, required=True)
     parser.add_argument("--resume-codec", type=Path, help="continue a matching single-frame Stage 1 training checkpoint for one epoch")

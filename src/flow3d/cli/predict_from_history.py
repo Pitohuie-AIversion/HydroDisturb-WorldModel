@@ -145,24 +145,93 @@ def load_history(path, length, spatial_shape):
     return segment
 
 
+def _is_sha256_hex(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _validate_stage1_contract(contract, payload_contract_sha256, *, expected_original_sha256=None):
+    if not isinstance(contract, dict):
+        raise ValueError("invalid frozen Stage 1 contract for SI observation forecasting")
+    expected_contract_sha256 = sha256_json(contract)
+    if (
+        payload_contract_sha256 != expected_contract_sha256
+        or contract.get("latent_layout") != "B,T,C,Z,Y,X"
+        or contract.get("normalizer_version") != SI_NORMALIZER_VERSION
+        or not _is_sha256_hex(contract.get("dataset_manifest_sha256"))
+    ):
+        raise ValueError("invalid frozen Stage 1 contract for SI observation forecasting")
+    if expected_original_sha256 is not None and contract.get("original_checkpoint_sha256") != expected_original_sha256:
+        raise ValueError("invalid frozen Stage 1 contract for Stage 2 codec manifest")
+    return expected_contract_sha256
+
+
 def load_encoder(manifest_path, fingerprint, device):
-    """Load only the authenticated frozen checkpoint. Latent shards and CFD data are unnecessary."""
+    """Load the authenticated cache encoder without reading latent shards or CFD."""
+    manifest_path = Path(manifest_path)
     if sha256_file(manifest_path) != fingerprint:
         raise ValueError("forecaster and supplied frozen cache manifest do not match")
     manifest = json.loads(manifest_path.read_bytes())
-    path = (manifest_path.parent / manifest["checkpoint"]).resolve()
-    if not path.is_relative_to(manifest_path.resolve().parent) or manifest.get("manifest_version") != 2:
+    if not isinstance(manifest, dict):
         raise ValueError("invalid frozen checkpoint path or manifest version")
-    payload = CheckpointManager(path.parent).verify_checkpoint(path, manifest["checkpoint_sha256"])
-    contract = payload["contract"]
-    identity = {"latent_source": "z_clean", "export_mode": "eval", "latent_layout": "B,T,C,Z,Y,X",
-                "normalizer_version": SI_NORMALIZER_VERSION, "contract_sha256": sha256_json(contract)}
-    bound = ("latent_layout", "normalizer_version", "dataset_manifest_sha256")
-    if (any(manifest.get(k) != v for k, v in identity.items())
-            or any(contract.get(k) != manifest.get(k) for k in bound)
-            or payload.get("contract_sha256") != identity["contract_sha256"]):
-        raise ValueError("invalid frozen Stage 1 contract for SI observation forecasting")
-    return _model_from_payload(payload, device), contract, manifest["checkpoint_sha256"], path
+    manifest_dir = manifest_path.resolve().parent
+    if "manifest_version" in manifest or "checkpoint" in manifest:
+        if manifest.get("manifest_version") != 2 or not isinstance(manifest.get("checkpoint"), str):
+            raise ValueError("invalid frozen checkpoint path or manifest version")
+        path = (manifest_path.parent / manifest["checkpoint"]).resolve()
+        if not path.is_relative_to(manifest_dir):
+            raise ValueError("invalid frozen checkpoint path or manifest version")
+        codec_sha256 = manifest["checkpoint_sha256"]
+        payload = CheckpointManager(path.parent).verify_checkpoint(path, codec_sha256)
+        contract = payload.get("contract")
+        contract_sha256 = _validate_stage1_contract(contract, payload.get("contract_sha256"))
+        identity = {
+            "latent_source": "z_clean",
+            "export_mode": "eval",
+            "latent_layout": "B,T,C,Z,Y,X",
+            "normalizer_version": SI_NORMALIZER_VERSION,
+            "contract_sha256": contract_sha256,
+        }
+        bound = ("latent_layout", "normalizer_version", "dataset_manifest_sha256")
+        if any(manifest.get(k) != v for k, v in identity.items()) or any(contract.get(k) != manifest.get(k) for k in bound):
+            raise ValueError("invalid frozen Stage 1 contract for SI observation forecasting")
+        return _model_from_payload(payload, device), contract, codec_sha256, path
+    if {"codec_path", "codec_sha256"} <= manifest.keys():
+        raw_codec = manifest["codec_path"]
+        codec_sha256 = manifest["codec_sha256"]
+        if not isinstance(raw_codec, str) or not raw_codec.strip() or not _is_sha256_hex(codec_sha256):
+            raise ValueError("invalid Stage 2 codec manifest")
+        codec_ref = Path(raw_codec)
+        path = (codec_ref if codec_ref.is_absolute() else manifest_path.parent / codec_ref).resolve()
+        if not codec_ref.is_absolute() and not path.is_relative_to(manifest_dir):
+            raise ValueError("invalid frozen checkpoint path or manifest version")
+        payload = CheckpointManager(path.parent).verify_checkpoint(path, codec_sha256)
+        contract = payload.get("contract")
+        _validate_stage1_contract(
+            contract,
+            payload.get("contract_sha256"),
+            expected_original_sha256=manifest.get("trained_checkpoint_sha256"),
+        )
+        return _model_from_payload(payload, device), contract, codec_sha256, path
+    raise ValueError("invalid frozen checkpoint path or manifest version")
+
+
+def _load_history_encoder(manifest_path, metadata, forecaster_path, device):
+    """Raw observations can be re-encoded with the jointly trained checkpoint."""
+    parent, contract, parent_digest, parent_path = load_encoder(manifest_path, metadata["cache_manifest_sha256"], device)
+    expected = metadata.get("codec_sha256")
+    if expected is None or expected == parent_digest:
+        return parent, contract, parent_digest, (parent_path,)
+
+    del parent
+    paired_path = Path(forecaster_path).resolve().with_name("codec.pt")
+    if not _is_sha256_hex(expected) or not paired_path.is_file():
+        raise ValueError("forecaster codec_sha256 requires a matching codec.pt beside the forecaster")
+    paired = CheckpointManager(paired_path.parent).verify_checkpoint(paired_path, expected, contract)
+    _validate_stage1_contract(paired.get("contract"), paired.get("contract_sha256"))
+    extra = paired.get("extra_state")
+    if not isinstance(extra, dict) or extra.get("source_frozen_codec_sha256") != parent_digest:
+        raise ValueError("paired codec does not identify the training cache encoder as its parent")
+    return _model_from_payload(paired, device), paired["contract"], expected, (parent_path, paired_path)
 
 
 @torch.inference_mode()
@@ -219,8 +288,9 @@ def main(argv=None):
                         help="decay factor in [0, 1] for origin decode residual anchoring on decoded SI fields")
     parser.add_argument("--member-seed", type=int, help="one FM member (defaults to the registered 16-member mean)")
     parser.add_argument("--latent-probe", action="store_true",
-                        help="read the frozen physics probe from each forecast latent and compare predicted "
-                             "background statistics with those of its directly decoded physical field")
+                        help="read the frozen physics probe and predicted_b per forecast member; "
+                             "with SI decoding, decoded_b measures each raw member and forecast_field_b "
+                             "measures the exported fields after averaging and any readout corrections")
     parser.add_argument("--latent-only", action="store_true",
                         help="skip SI decoding and write predicted six-component statistics plus any requested probe")
     args = parser.parse_args(argv)
@@ -255,8 +325,8 @@ def main(argv=None):
         options = mode_res_prediction_options(model, args.increment_factor)
         if args.origin_residual and not isinstance(model, ConditionedForecaster):
             raise ValueError("--origin-residual requires a Clean/Query Mode-Res checkpoint")
-    encoder, contract, digest, stage1_path = load_encoder(args.cache_manifest, metadata["cache_manifest_sha256"], device)
-    protected = (args.history, args.model, args.cache_manifest, stage1_path)
+    encoder, contract, digest, codec_paths = _load_history_encoder(args.cache_manifest, metadata, args.model, device)
+    protected = (args.history, args.model, args.cache_manifest, *codec_paths)
     if args.output.resolve() in {path.resolve() for path in protected}:
         raise ValueError("output cannot overwrite model files or history")
     length = metadata["history_length"]
@@ -353,6 +423,14 @@ def main(argv=None):
         axes = (len(seeds), args.horizon) if args.flow_matching else (args.horizon,)
         provenance.update({key: np.stack(values).reshape(*axes, -1) for key, values in probe_data.items()})
         provenance["latent_probe_layout"] = "member,lead,feature" if args.flow_matching else "lead,feature"
+        provenance["b_components"] = ["mu_u", "mu_v", "mu_w", "mu_p", "sigma_uvw", "sigma_p"]
+        provenance["b_units"] = ["m/s", "m/s", "m/s", "Pa", "m/s", "Pa"]
+        if fields is not None:
+            # Member spreads do not average linearly. Measure the actual exported SI field.
+            provenance["forecast_field_b"] = np.stack([
+                normalizer.fit_frame(field, history["geometry"][0]).as_array() for field in fields
+            ])
+            provenance["forecast_field_b_layout"] = "lead,feature"
         if args.latent_only:
             provenance["forecast_statistic"] = "per-member latent readout" if args.flow_matching else "deterministic latent readout"
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -47,7 +47,7 @@ Re=50 万的两帧阻尼外推为 40.99 Pa，末帧保持为 45.64 Pa。相位�
 
 输入只在一个时刻接受一次真实值，后续仍会重新累积误差。H45 至末端有 55 步，H2 至末端有 98 步，比较不同干预时刻时应同时考虑剩余滚动长度。源模型的速度尺度在 Re=50 万三个起点都于 H3 跌破 CFD 的 90%，H19 跌破一半，H62 跌破十分之一。在 Re=4 万，跌破 90% 出现在 H22 或 H23。
 
-![自由预测中的速度尺度和一次干预后的百步误差](/root/autodl-tmp/model/g44_stage2_feedback/audit/feedback.png)
+自由预测中的速度尺度和一次干预后的百步误差（归档路径：`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/audit/feedback.png`）
 
 ## 三　改变训练工况与物理时间的采样权重
 
@@ -77,7 +77,7 @@ Re=50 万的两帧阻尼外推为 40.99 Pa，末帧保持为 45.64 Pa。相位�
 | B 关直通 | 534 | 0 | -6.62% | 62 |
 | B 关直通、分层采样 | 533 | 1 | -6.88% | 62 |
 
-[逐起点预测、真值和涨跌统计](/root/autodl-tmp/model/g44_stage2_feedback/audit/background_teacher_train.json)
+逐起点预测、真值和涨跌统计（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/audit/background_teacher_train.json`）
 
 ### 哪一项监督在推低速度尺度
 
@@ -90,7 +90,7 @@ Re=50 万的两帧阻尼外推为 40.99 Pa，末帧保持为 45.64 Pa。相位�
 
 训练后的 B 在 24/24 个样本上都有相反的两项梯度，且物理场损失的梯度绝对值都更大。保持预测潜场和其余输出固定时，当前目标在这些端点上可通过缩小速度尺度进一步下降。对压力尺度，合计梯度在 17/24 个样本上指向缩小。23 个样本来自 Re=300 万，仅 1 个来自 Re=30 万晚段。这里测量的是输出的局部导数，不能据此给所有训练参数或百步压力误差分摊贡献。
 
-[逐窗梯度、原生标签及相加核验](/root/autodl-tmp/model/g44_stage2_feedback/audit/scale_gradients.json)
+逐窗梯度、原生标签及相加核验（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/audit/scale_gradients.json`）
 
 
 ## 结论与下一项对照
@@ -107,4 +107,4 @@ Re=50 万的两帧阻尼外推为 40.99 Pa，末帧保持为 45.64 Pa。相位�
 
 [试验登记](../configs/flow3d/g44_stage2_feedback.yaml) · [训练脚本](../scripts/train_g44_feedback.py) · [百步评估](../scripts/evaluate_g44_feedback.py) · [中途干预](../scripts/diagnose_g44_fifo.py) · [采样表生成](../scripts/prepare_g44_sampling.py)
 
-[配对训练与端点复核](/root/autodl-tmp/model/g44_stage2_feedback/audit/verification.json) · [96 个原生与 576 个干预成员端点核验](/root/autodl-tmp/model/g44_stage2_feedback/interventions/verification.json) · [回归测试](/root/autodl-tmp/model/g44_stage2_feedback/audit/pytest.log) · [采样表](/root/autodl-tmp/model/g44_stage2_feedback/balanced_schedule.json) · [训练标签分布](/root/autodl-tmp/model/g44_stage2_feedback/audit/scale_exposures.json) · [所有开发门槛](/root/autodl-tmp/model/g44_stage2_feedback/eval/verification.json) · [中途干预全量指标](/root/autodl-tmp/model/g44_stage2_feedback/interventions/summary.json) · [G43 B 速度尺度逐步核对](/root/autodl-tmp/model/g44_stage2_feedback/interventions/scale_onset.json)
+配对训练与端点复核（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/audit/verification.json`） · 96 个原生与 576 个干预成员端点核验（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/interventions/verification.json`） · 回归测试（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/audit/pytest.log`） · 采样表（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/balanced_schedule.json`） · 训练标签分布（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/audit/scale_exposures.json`） · 所有开发门槛（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/eval/verification.json`） · 中途干预全量指标（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/interventions/summary.json`） · G43 B 速度尺度逐步核对（`$FLOW3D_ARCHIVE_ROOT/g44_stage2_feedback/interventions/scale_onset.json`）

@@ -1,4 +1,9 @@
 """Measure equivalent Stage 1 training paths from the completed G50 checkpoint."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import copy
 import gc
@@ -16,10 +21,10 @@ from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training import probe
 from flow3d.training.trainer import Flow3DStage1Trainer
-from g50_fast_batches import fast_batches
-from run_architecture_probe_pipeline import read, write
+from scripts.g50_fast_batches import fast_batches
+from scripts.run_architecture_probe_pipeline import read, write
 from stage1.io.checkpoint import CheckpointManager, restore_rng_state, sha256_file, sha256_json
-from train_g50_full_stage1 import DATA, ROOT, load_frames
+from scripts.train_g50_full_stage1 import DATA, ROOT, load_frames
 
 OUT = ROOT.parent / "g50_hardware"
 MODES = ("baseline", "fast", "fast_si", "fast_cache", "fast_all")

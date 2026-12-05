@@ -1,8 +1,8 @@
 schema: flow3d.g46.latent-amplification.v1
-output: /root/autodl-tmp/model/g46_latent_amplification
+output: artifacts/model/g46_latent_amplification
 reference: configs/flow3d/g45_velocity_scale_gradient.yaml
-reference_sha256: 44a62dbf0adf62e4d2cb95a75c0acf08dc0b39a3fe109b74cee2bc254c8a1467
-archive: /root/autodl-tmp/model/g45_velocity_scale_gradient
+reference_sha256: 165ba981d6746caa3f75f1ab924be41d59857f9fd0bff52b543de07983b0f091
+archive: artifacts/model/g45_velocity_scale_gradient
 arm: B_stop_sigma
 checkpoint_sha256: d80d2fa98a4666ac2260de3eb4cb7931c77da73503b8ef792506a38cd3b1217e
 g45_normalized_velocity_sha256: b91fa87722f80384f093d656587f77aab90238c995850b0f5f2dd3946cd2804a

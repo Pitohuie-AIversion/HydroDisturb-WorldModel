@@ -1,9 +1,9 @@
 schema: flow3d.g45.velocity-scale-gradient.v1
 reference: configs/flow3d/g43_rollout_design.yaml
-reference_sha256: 8a65ea3af0a6524b0ff48e417e64b5648c58c222ebc4bccd548d1c4582dca4be
-output: /root/autodl-tmp/model/g45_velocity_scale_gradient
+reference_sha256: 922f7c6945689d17b275500ebffd52c5b4389e5f34dc27cba0a73f5de610bdb4
+output: artifacts/model/g45_velocity_scale_gradient
 control:
-  root: /root/autodl-tmp/model/g44_stage2_feedback
+  root: artifacts/model/g44_stage2_feedback
   arm: B_off
   checkpoint_sha256: 42dab1e3ff1b34a102bf1d4f852f25d5a6e670f732f7fdd7d0ddfcbefbfa1b23
   eval_summary_sha256: 516774299ec6e1bab41740b07b21938046226bdb3f5e2890069b7c507b925888

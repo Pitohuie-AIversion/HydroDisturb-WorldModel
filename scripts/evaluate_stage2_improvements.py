@@ -20,11 +20,11 @@ import torch
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPTS_DIR.parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-from evaluate_g52_stage2 import development_binding
-from evaluate_g43_rollout import frame as read_h5_frame
+from scripts.evaluate_g52_stage2 import development_binding
+from scripts.evaluate_g43_rollout import frame as read_h5_frame
 from flow3d.cli.predict_from_history import encode_history
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.data.normalization import Flow3DNormalizer
@@ -41,13 +41,13 @@ from flow3d.training.flow_matching import (
 )
 from flow3d.training.forecast import _compute_latent_near_wall_weights
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file
-from train_g45_stop_sigma import TerminalCodec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+from scripts.train_g45_stop_sigma import TerminalCodec
 
 
-ARCHIVE_ROOT = Path("/root/autodl-tmp/model")
+ARCHIVE_ROOT = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT_ROOT / "artifacts/model"))
 DEFAULT_CACHE = ARCHIVE_ROOT / "g52_stage2_full/cache"
-DEFAULT_DATA = Path("/root/autodl-tmp/datasets/world_model")
+DEFAULT_DATA = Path(os.environ.get("FLOW3D_DATASET_DIR", PROJECT_ROOT / "datasets/world_model"))
 DEFAULT_G52_SELECTED = ARCHIVE_ROOT / "g52_stage2_full/convergence/epoch0001/forecaster.pt"
 DEFAULT_CLIP = ARCHIVE_ROOT / "g15_architecture_pipeline/candidates/clip/ViT-B-32.pt"
 DEFAULT_OUTPUT = ARCHIVE_ROOT / "stage2_fixed_eval_v2"
@@ -125,7 +125,7 @@ def physical_target(normalized: torch.Tensor, stats: torch.Tensor, geometry: tor
 
 
 class G52TrainInputs:
-    """NumPy-mmap loader for /root/autodl-tmp/model/g52_stage2_full/cache (re300k + re3m only)."""
+    """NumPy-mmap loader for the G52 Stage 2 cache (re300k + re3m only)."""
 
     def __init__(self, root: Path, device: torch.device) -> None:
         self.manifest = read_json(root / "manifest.json")
@@ -213,7 +213,8 @@ class G52TrainInputs:
 
 
 def _load_stage1_codec(path: Path, device: torch.device) -> tuple[torch.nn.Module, dict[str, Any]]:
-    payload = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
+    path = Path(path)
+    payload = CheckpointManager(path.parent).verify_checkpoint(path)
     model = _model_from_payload(payload, device)
     contract = payload.get("contract") or {}
     if not contract or "normalization" not in contract:

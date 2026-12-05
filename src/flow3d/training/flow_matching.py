@@ -27,6 +27,7 @@ from flow3d.training.forecast import (
 
 MEMBER_SEEDS = tuple(range(9100, 9116))
 FORMAT = "flow3d.conditional-flow-matching.v1"
+_G52_METADATA_CLOCK_TRAINER_SHA256 = "cf290d2d9220184f5b6809b91b0992986f8c8e6fe061a49751c7d4d9f9ede03e"
 
 
 def _noise_like(x, rng):
@@ -94,7 +95,7 @@ def _multi_step_loss(
         and getattr(model, "history_clock_cap", None) is None
     ):
         dt = z.new_tensor([condition_cadence(c, "dt_ctu", required=True) for c in conditions])
-        cap_tensor = (dt[:, None] * torch.arange(-2, 2, device=z.device))[..., None]
+        cap_tensor = (dt[:, None] * torch.arange(2 - history, 2, device=z.device))[..., None]
 
     vector_losses, background_losses = [], []
     for head in range(rollout_steps):
@@ -310,8 +311,33 @@ def train_flow_matching(
     }
 
 
+def _validate_model_metadata_agreement(model, metadata, *, check_sampling: bool) -> None:
+    if check_sampling and (
+        metadata["ode_steps"] != model.ode_steps
+        or metadata["source_sigma"] != model.source_sigma
+        or len(set(metadata["member_seeds"])) != len(metadata["member_seeds"])
+    ):
+        raise ValueError("incompatible registered CFM sampling metadata")
+    if "history_clock_cap" in metadata:
+        meta_cap = metadata["history_clock_cap"]
+        model_cap = getattr(model, "history_clock_cap", None)
+        if (meta_cap is not None and type(meta_cap) is not int) or meta_cap != model_cap:
+            raise ValueError(
+                f"incompatible registered CFM sampling metadata: history_clock_cap "
+                f"metadata={meta_cap!r} != model={model_cap!r}"
+            )
+    if "history_secant" in metadata:
+        meta_secant = metadata["history_secant"]
+        if not isinstance(meta_secant, bool) or meta_secant != bool(model.history_secant):
+            raise ValueError(
+                f"incompatible registered CFM sampling metadata: history_secant "
+                f"metadata={meta_secant!r} != model={bool(model.history_secant)!r}"
+            )
+
+
 def save_flow_matching(model, path, metadata):
     path = Path(path)
+    _validate_model_metadata_agreement(model, metadata, check_sampling=False)
     config = {key: getattr(model, key) for key in
               ("channels", "width", "history_length", "num_heads", "source_sigma", "ode_steps")}
     if model.candidate_conditions:
@@ -346,14 +372,35 @@ def save_flow_matching(model, path, metadata):
             name.unlink(missing_ok=True)
 
 
+def _checkpoint_model_config(config, metadata):
+    # The archived G52 writer recorded the H2 clock only in metadata. Its rollout
+    # evaluator capped the history clock with a hook, leaving target time intact.
+    sources = metadata.get("source_code")
+    if (
+        "history_clock_cap" in config
+        or metadata.get("format") != "flow3d.g52.stage2.v1"
+        or not isinstance(sources, dict)
+        or sources.get("train_g52_stage2.py") != _G52_METADATA_CLOCK_TRAINER_SHA256
+    ):
+        return config
+    cap = metadata.get("history_clock_cap")
+    if (
+        type(cap) is not int or cap != 2
+        or config.get("candidate_conditions") is not True
+        or config.get("structured_actions") is not True
+        or config.get("history_secant") is not False
+        or metadata.get("training_secant") is not False
+    ):
+        raise ValueError("incompatible registered G52 history_clock_cap or conditioning settings")
+    return {**config, "history_clock_cap": cap}
+
+
 def load_flow_matching(path, device="cpu"):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if payload.get("format") != FORMAT:
         raise ValueError("unsupported Mode-FM model format")
-    model = FlowMatchingForecaster(**payload["config"])
-    model.load_state_dict(payload["state_dict"], strict=True)
     metadata = payload["metadata"]
-    if (metadata["ode_steps"] != model.ode_steps or metadata["source_sigma"] != model.source_sigma
-            or len(set(metadata["member_seeds"])) != len(metadata["member_seeds"])):
-        raise ValueError("incompatible registered CFM sampling metadata")
+    model = FlowMatchingForecaster(**_checkpoint_model_config(payload["config"], metadata))
+    model.load_state_dict(payload["state_dict"], strict=True)
+    _validate_model_metadata_agreement(model, metadata, check_sampling=True)
     return model.to(device).eval(), metadata

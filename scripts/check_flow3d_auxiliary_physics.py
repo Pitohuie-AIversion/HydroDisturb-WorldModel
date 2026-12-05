@@ -1,4 +1,9 @@
 """Trace optional Stage 1 curl/statistics supervision and a finite Helmholtz projection on one training CFD frame."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 
 import argparse
 from copy import deepcopy
@@ -15,7 +20,7 @@ from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.physics.torch_operators import torch_build_full_3d_stencil_mask, torch_div_h
 from flow3d.training.field_losses import stat_consistency_loss, vorticity_loss
 from flow3d.training.trainer import Flow3DStage1Trainer
-from run_architecture_probe_pipeline import frame_sample, read, write
+from scripts.run_architecture_probe_pipeline import frame_sample, read, write
 from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
 
 

@@ -1,13 +1,18 @@
 """Check every replayed endpoint and pool the G48 matched physical and latent diagnostics."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 from pathlib import Path
 
 import numpy as np
 
-from check_g48_development_feedback import LEADS
-from evaluate_g43_rollout import digest, read, save, summarize
+from scripts.check_g48_development_feedback import LEADS
+from scripts.evaluate_g43_rollout import digest, read, save, summarize
 from stage1.io.checkpoint import sha256_file
-from trace_g46_native import SEEDS
-from train_g48_source_supervision import ARM, CONTROL, DESIGN, OLD, ROOT
+from scripts.trace_g46_native import SEEDS
+from scripts.train_g48_source_supervision import ARM, CONTROL, DESIGN, OLD, ROOT
 
 
 def main():

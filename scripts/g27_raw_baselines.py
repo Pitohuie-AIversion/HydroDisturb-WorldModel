@@ -1,16 +1,21 @@
 """Score persistence and two-frame SI extrapolation on the original G17 native targets."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from pathlib import Path
 
 import numpy as np
 
-from check_candidate_development import HISTORY, SI_METRICS, STARTS, pooled, si_scores
-from evaluate_g21_stage2 import tensor_digest
+from scripts.check_candidate_development import HISTORY, SI_METRICS, STARTS, pooled, si_scores
+from scripts.evaluate_g21_stage2 import tensor_digest
 from flow3d.cli.train_flow_matching import publish
 from flow3d.data.latent_cache import load_latent_cache
 from flow3d.physics.boundary import first_fluid_shell_mask
-from prepare_g21_sequences import CACHE_DIGEST
-from run_architecture_probe_pipeline import DEV_CASES, read
+from scripts.prepare_g21_sequences import CACHE_DIGEST
+from scripts.run_architecture_probe_pipeline import DEV_CASES, read
 from stage1.io.checkpoint import sha256_file
 
 
@@ -94,7 +99,7 @@ def raw_controls(root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(__import__("os").environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     root = parser.parse_args().archive_root.resolve()
     path = root / "g27_stage1_temporal_coverage/raw_baselines.json"
     result = raw_controls(root)

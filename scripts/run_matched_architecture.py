@@ -1,4 +1,9 @@
 """Run the V1.3.2 normalization × readout comparison at a fixed training and evaluation budget."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import fcntl
 import math
@@ -7,9 +12,9 @@ import subprocess
 import sys
 
 from flow3d.data.stage1_sources import PROJECT_SOURCES
-from run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, read, write
+from scripts.run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, read, write
 from stage1.io.checkpoint import sha256_file, sha256_json
-from train_matched_stage1 import ARMS, SUPPORTED_ARMS
+from scripts.train_matched_stage1 import ARMS, SUPPORTED_ARMS
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -110,7 +115,7 @@ def common_batch(bench, arms):
 
 
 def verify_preflight(path):
-    from check_matched_head_pair import OUTPUTS
+    from scripts.check_matched_head_pair import OUTPUTS
 
     report = read(path)
     sources = read(PROJECT_SOURCES)
@@ -155,7 +160,7 @@ def history_signature(row):
 
 def wall_reference_signature(row):
     """Reconcile the comparison metrics against the per-frame CFD targets and physical clocks."""
-    from check_candidate_development import pooled, pool_paired_wall
+    from scripts.check_candidate_development import pooled, pool_paired_wall
 
     frames = row["reconstruction_frames"]
     clocks = ("target_step", "target_s", "target_ctu")
@@ -404,7 +409,7 @@ def compare(run, comparison="original", *, archive_root=None):
               "batch_size": bench["selected_batch"], "evidence_sha256": sources, "cases": cases,
               "dominant_arms": dominant, "blind_trajectory_used": False}
     if pair:
-        from verify_matched_head_budget import verify_head_budget
+        from scripts.verify_matched_head_budget import verify_head_budget
 
         result["preflight_sha256"] = sha256_file(run/"preflight.json")
         result["verified_training_budget"] = verify_head_budget(archive_root or run.parent, run)

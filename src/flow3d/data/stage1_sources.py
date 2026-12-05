@@ -1,6 +1,7 @@
 """Select the registered Stage 1 population before discovering or loading CFD fields."""
 
 import json
+import os
 from pathlib import Path, PureWindowsPath
 from typing import Sequence
 
@@ -9,7 +10,15 @@ from flow3d.data.adapters import _admit_manifest_row, _audit_files, _source_key
 from stage1.io.manifest import sha256_file
 
 
-PROJECT_DATASET = Path("/root/autodl-tmp/datasets/world_model")
+def default_project_dataset() -> Path:
+    """Return the default dataset directory from FLOW3D_DATASET_DIR or a portable relative path."""
+    env = os.environ.get("FLOW3D_DATASET_DIR") or os.environ.get("HYDRODISTURB_DATASET_DIR")
+    if env:
+        return Path(env)
+    return Path("datasets/world_model")
+
+
+PROJECT_DATASET = default_project_dataset()
 PROJECT_SOURCES = Path(__file__).with_name("stage1_sources.json")
 
 

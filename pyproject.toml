@@ -16,8 +16,21 @@ dev = ["pytest>=8"]
 tensorboard = ["tensorboard"]
 all = ["torch>=2.5.1,<2.9.0", "h5py>=3.14", "pyyaml>=6.0", "pytest>=8", "matplotlib", "tensorboard"]
 
+[project.scripts]
+flow3d-inspect = "flow3d.cli.inspect_data:main"
+flow3d-forecast = "flow3d.cli.forecast:main"
+flow3d-predict = "flow3d.cli.predict_from_history:main"
+flow3d-export-cache = "flow3d.cli.export_g2_cache:main"
+flow3d-train-fm = "flow3d.cli.train_flow_matching:main"
+flow3d-export-eval-cache = "flow3d.cli.export_evaluation_cache:main"
+flow3d-evaluate-g3 = "flow3d.cli.evaluate_g3:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["flow3d*", "stage1*"]
 
 [tool.setuptools.package-data]
 "flow3d.data" = ["stage1_sources.json"]

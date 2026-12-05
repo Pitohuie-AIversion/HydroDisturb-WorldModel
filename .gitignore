@@ -1,7 +1,13 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 *.egg-info/
 .venv
 checkpoints/
 artifacts/
+share.json
+*.tmp
+*.tmp.json
+*.bak
+tmp/

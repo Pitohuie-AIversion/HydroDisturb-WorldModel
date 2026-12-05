@@ -1,4 +1,9 @@
 """Repeat the G17 normalization/readout comparison with two new Stage 1 seeds."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import fcntl
 import math
@@ -12,12 +17,12 @@ import torch
 
 from flow3d.data.stage1_sources import PROJECT_SOURCES
 from flow3d.models.clip_text import CLIP_SHA256
-from run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, read, write
-from run_matched_architecture import METRICS, history_signature, protocol, verify_equal_training
+from scripts.run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, read, write
+from scripts.run_matched_architecture import METRICS, history_signature, protocol, verify_equal_training
 from stage1.io.checkpoint import sha256_file, sha256_json
-from train_g22_mode_res import register
-from train_matched_stage1 import ARMS, G17_TRAINER_SHA256, TEMPLATE, arm_config, initial_model
-from verify_matched_head_budget import expected_fm_schedule, expected_frame_orders, registered_fm_inputs, verify_fm, verify_stage1
+from scripts.train_g22_mode_res import register
+from scripts.train_matched_stage1 import ARMS, G17_TRAINER_SHA256, TEMPLATE, arm_config, initial_model
+from scripts.verify_matched_head_budget import expected_fm_schedule, expected_frame_orders, registered_fm_inputs, verify_fm, verify_stage1
 
 REPO = Path(__file__).resolve().parents[1]
 SEEDS = (42, 43, 44)
@@ -335,7 +340,7 @@ def execute(root, run, design, fd):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=('prepare','run'))
-    p.add_argument('--archive-root',type=Path,default=Path('/root/autodl-tmp/model'))
+    p.add_argument('--archive-root',type=Path,default=Path(os.environ.get('FLOW3D_ARCHIVE_ROOT', Path(__file__).resolve().parents[1] / 'artifacts/model')))
     args=p.parse_args(argv)
     torch.set_num_threads(2)
     root=args.archive_root.resolve()

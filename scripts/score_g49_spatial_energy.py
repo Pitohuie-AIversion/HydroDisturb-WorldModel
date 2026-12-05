@@ -1,22 +1,28 @@
 """Physical energy, 3-D radial spectra and vorticity of the registered G49 same-frame panel."""
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 import yaml
 
-from evaluate_g43_rollout import DEFAULT, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import DEFAULT, read, save
 from flow3d.data.adapters import _grid_spacing
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.data.normalization import Flow3DNormalizer
 from flow3d.physics.torch_operators import torch_build_full_3d_stencil_mask, torch_curl_h
-from score_g43_ensemble import field, load_codec
-from stage1.io.checkpoint import sha256_file
+from scripts.score_g43_ensemble import field, load_codec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
 
-PROJECT = Path(__file__).resolve().parents[1]
-RUN = Path(yaml.safe_load((PROJECT/"configs/flow3d/g49_stage1_velocity.yaml").read_bytes())["root"])
+PROJECT = _PROJECT_ROOT
+RUN = resolve_repo_path(yaml.safe_load((PROJECT/"configs/flow3d/g49_stage1_velocity.yaml").read_bytes())["root"])
 SPATIAL = RUN.parent/"g41_spatial_reconstruction_dev"
 DEST = RUN/"energy"
 BANDS = ("lambda_gt_8_cells", "lambda_4_to_8_cells", "lambda_le_4_cells")
@@ -68,13 +74,18 @@ class Spectrum:
 def load_models():
     registered = yaml.safe_load(DEFAULT.read_bytes())
     source = registered["sources"]["codec"]
-    parent_contract = torch.load(source["path"], map_location="cpu",weights_only=False,mmap=True)["contract"]
+    source_path = resolve_repo_path(source["path"])
+    parent_contract = CheckpointManager(source_path.parent).verify_checkpoint(
+        source_path, expected_sha256=source["sha256"]
+    )["contract"]
     codecs = {"g41":load_codec(registered)}
     provenance = {"g41":{"weights":source, "pressure_head":registered["sources"]["pressure_head"]}}
     for arm in ARMS[1:]:
         receipt = read(RUN/"train"/arm/"receipt.json")
-        assert sha256_file(receipt["checkpoint"]) == receipt["checkpoint_sha256"]
-        payload = torch.load(receipt["checkpoint"],map_location="cpu",weights_only=False,mmap=True)
+        ckpt_path = resolve_repo_path(receipt["checkpoint"])
+        payload = CheckpointManager(ckpt_path.parent).verify_checkpoint(
+            ckpt_path, expected_sha256=receipt["checkpoint_sha256"]
+        )
         for key in ("normalization", "normalizer_version", "latent_layout", "latent_shape",
                     "model_config_sha256", "dataset_manifest_sha256", "split_sha256"):
             assert payload["contract"][key] == parent_contract[key]

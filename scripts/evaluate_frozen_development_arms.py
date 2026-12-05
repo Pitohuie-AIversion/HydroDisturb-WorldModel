@@ -1,9 +1,14 @@
 """Compare matched short-trajectory forecasters on the registered public CFD clocks."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 from pathlib import Path
 
 import torch
 
-from evaluate_g21_stage2 import (
+from scripts.evaluate_g21_stage2 import (
     ARMS, CONTROLS, development_rows, load_control_models, pool_cases, read, registered_study,
     replay_native, scoring_protocol, sha256_file, verify_control_replay,
 )

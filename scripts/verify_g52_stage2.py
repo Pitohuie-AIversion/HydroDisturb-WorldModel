@@ -2,17 +2,23 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import sys
 
 import torch
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.training.flow_matching import load_flow_matching
-from stage1.io.checkpoint import sha256_file, sha256_json
-from verify_candidate_resume import model_state_sha256
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from scripts.verify_candidate_resume import model_state_sha256
 
 
-DEFAULT = Path("/root/autodl-tmp/model/g52_stage2_full")
+DEFAULT = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model")) / "g52_stage2_full"
 
 
 def read(path):
@@ -26,7 +32,11 @@ def verify(root, through=None):
     assert cache["trained_checkpoint_sha256"] == protocol["stage1_trained_checkpoint_sha256"]
     assert sha256_file(cache["codec_path"]) == cache["codec_sha256"] == protocol["frozen_codec_sha256"]
     cache_digest = sha256_file(root / "cache/manifest.json")
-    frozen = _model_from_payload(torch.load(cache["codec_path"], mmap=True, map_location="cpu", weights_only=False), "cpu")
+    codec_path = Path(cache["codec_path"])
+    codec_payload = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=cache["codec_sha256"]
+    )
+    frozen = _model_from_payload(codec_payload, "cpu")
     frozen_hash = model_state_sha256(frozen.state_dict())
     assert not any(p.requires_grad for p in frozen.parameters())
     del frozen

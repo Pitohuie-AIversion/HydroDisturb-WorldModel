@@ -1,13 +1,18 @@
 """Evaluate the H2 source loss with the registered G45 SI and wake protocols."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import fcntl
 import importlib.util
 
 import numpy as np
 
-import evaluate_g43_rollout as native
-from evaluate_g44_feedback import SEEDS, PRESSURE, WALL
+import scripts.evaluate_g43_rollout as native
+from scripts.evaluate_g44_feedback import SEEDS, PRESSURE, WALL
 from stage1.io.checkpoint import sha256_file
-from train_g48_source_supervision import ARM, CONTROL, DESIGN, OLD, ROOT, SPEC
+from scripts.train_g48_source_supervision import ARM, CONTROL, DESIGN, OLD, ROOT, SPEC
 
 VELOCITY = "velocity_vector_rmse_m_s"
 

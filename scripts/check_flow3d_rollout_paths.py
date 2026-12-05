@@ -1,4 +1,9 @@
 """Exercise the V1.3.4 deterministic rollout, ablation and diagnostic paths on the G13 local archive."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 
 import argparse
 from copy import deepcopy
@@ -11,7 +16,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from evaluate_g13_si_blend import checked_path, read_json, score
+from scripts.evaluate_g13_si_blend import checked_path, read_json, score
 from flow3d.cli.forecast import forecast_latents
 from flow3d.data.latent_cache import load_latent_cache
 from flow3d.physics.wall_layers import fluid_layer_faces

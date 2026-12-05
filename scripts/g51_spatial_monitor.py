@@ -1,12 +1,18 @@
 """Same-frame SI reconstruction on the registered three-case G50 internal validation panel."""
 import math
+from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
-from score_g49_spatial_energy import Spectrum
+from scripts.score_g49_spatial_energy import Spectrum
 
 
 VAL_STEPS = {"re200k": range(661, 667), "re350k": range(1236, 1242), "re1m": range(1486, 1492)}
@@ -85,9 +91,15 @@ def case_metrics(model, frames, device):
         kinetic, spatial, short = (energy_sums[arm] / count).tolist()
         temporal = (0.5 * temporal_m2[arm][:, mask].sum(0).mean() / count).item()
         quantities[name] = dict(zip(ENERGIES, (kinetic, spatial, temporal, short), strict=True))
-    ratios = {k: quantities["prediction"][k] / quantities["truth"][k] for k in ENERGIES}
-    result = {k: math.sqrt(v / scale) for k,v,scale in zip(mse_names, e[:4], squared_scales, strict=True)}
-    result.update(energy=sum(abs(math.log(r)) for r in ratios.values()) / len(ratios),
+    ratios = {
+        k: max(float(quantities["prediction"][k]), 1e-12) / max(float(quantities["truth"][k]), 1e-12)
+        for k in ENERGIES
+    }
+    result = {
+        k: math.sqrt(max(float(v), 0.0) / max(float(scale), 1e-12))
+        for k, v, scale in zip(mse_names, e[:4], squared_scales, strict=True)
+    }
+    result.update(energy=sum(abs(math.log(max(r, 1e-12))) for r in ratios.values()) / len(ratios),
                   steps=[int(row["step_index"]) for row in frames], energy_ratios=ratios, energies=quantities,
                   rmse_si=dict(zip(mse_names, map(math.sqrt, e[:4]), strict=True)),
                   shell_energy_m2_s2=dict(zip(("truth", "prediction"), (shell_sums/count).tolist(), strict=True)),

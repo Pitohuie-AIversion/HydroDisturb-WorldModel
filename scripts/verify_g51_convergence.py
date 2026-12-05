@@ -2,8 +2,10 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 from statistics import median
+import sys
 
 import matplotlib
 matplotlib.use("Agg")
@@ -12,10 +14,14 @@ import numpy as np
 import torch
 from torch.utils.data import RandomSampler
 
-from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
-from verify_candidate_resume import model_state_sha256
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
-MODEL_ROOT = Path("/root/autodl-tmp/model")
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from scripts.verify_candidate_resume import model_state_sha256
+
+MODEL_ROOT = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
 RUN = MODEL_ROOT / "g51_stage1_convergence"
 DATA = MODEL_ROOT / "g50_stage1_full3/data"
 EVAL = MODEL_ROOT / "g50_stage1_full3/eval"

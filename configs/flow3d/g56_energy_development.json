@@ -1,0 +1,18 @@
+{
+  "format": "flow3d.g56.matched-development.v1",
+  "selection": "Fixed G52 initialization, final equal-update control, final equal-update energy branch. Compare all three checkpoints regardless of scores. Development only.",
+  "origins": {"re40k": [752, 776, 801], "re500k": [1052, 1076, 1101]},
+  "history_length": 4,
+  "native_leads": [1, 4, 10, 30, 100],
+  "ensemble_seeds": [9100,9101,9102,9103,9104,9105,9106,9107,9108,9109,9110,9111,9112,9113,9114,9115],
+  "g52_sha256": "b45859bab09ba26cf445e7ea69dd49972f505de6418ce579b051752be8b669c6",
+  "frozen_g51_sha256": "7e03256e74f59c4892a4dc57262ee509dd8716be33ad2719175e55412c926e15",
+  "g52_cache_manifest_sha256": "658b442c026057721012de8b7e74ab9765effb32ca76069f27e7d7510787e167",
+  "clip_sha256": "40d365715913c9da98579312b702a82c18be219cc2a73407c4526f58eba950af",
+  "sampler": "Four observed CFD frames per origin. Per-member native free rollout, four Euler evaluations per step, noise sigma 0.05, capped H2 internal clock, no secant, known issue-time conditions, no post-origin observations, no output correction. Decode each synchronized member and compute ensemble mean in SI.",
+  "metrics": "Pool squared fluid velocity-vector RMSE, pressure RMSE, first-fluid-shell velocity-vector RMSE and cylinder-sidewall normal-velocity RMSE equally across three origins within each Re; keep all origin results. Include last-observation hold.",
+  "energy": "At each listed native snapshot compute total specific kinetic energy and velocity-fluctuation specific kinetic energy, subtract each field's own component-wise fluid spatial means for fluctuation. Report the ensemble mean of single-member energies and energy of ensemble-averaged SI field, native CFD and last-frame hold, in m2/s2.",
+  "spectrum": "Same G49/G52 3-D Hann window, fluid mask, per-component spatial centering, window-power corrected 3-D FFT, 48 radial shells in rad/m and three wavelength bands. Keep mean-field and mean-member spectra separately and compare to native CFD.",
+  "primary": "At H100 compare mean absolute log fluctuation-energy ratios to CFD across all six origins for paired control vs energy, separately for members and ensemble-mean fields. Report all per-regime SI metrics, pressure, near-wall and scalar energy/spectra with shorter leads; no acceptance or promotion via an isolated metric.",
+  "blind_used": false
+}

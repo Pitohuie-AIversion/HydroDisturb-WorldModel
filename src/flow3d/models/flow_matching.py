@@ -24,6 +24,12 @@ class FlowContext(NamedTuple):
     delta_b_norm: Tensor | None = None
 
 
+def _validate_history_clock_cap(cap: int | None) -> int | None:
+    if cap is not None and (not isinstance(cap, int) or isinstance(cap, bool) or cap < 1):
+        raise ValueError("history_clock_cap must be None or a positive integer")
+    return cap
+
+
 def straight_bridge(source: Tensor, target: Tensor, tau: Tensor) -> tuple[Tensor, Tensor]:
     """One training sample along a straight latent path and its d/dtau, including endpoints."""
     if source.shape != target.shape or tau.shape != (source.shape[0],):
@@ -43,17 +49,13 @@ class FlowMatchingForecaster(nn.Module):
                  b_conditioned_delta=False, anti_shortcut=False, history_regime_dropout=0.0,
                  history_clock_cap: int | None = None):
         super().__init__()
-        if not 1 <= history_length <= 4 or not math.isfinite(source_sigma) or source_sigma <= 0:
-            raise ValueError("flow matching needs 1–4 history frames and positive finite source noise")
+        if type(history_length) is not int or history_length < 1 or not math.isfinite(source_sigma) or source_sigma <= 0:
+            raise ValueError("flow matching needs a positive integer history length and positive finite source noise")
         if not isinstance(ode_steps, int) or ode_steps < 1:
             raise ValueError("Euler step count must be a positive integer")
         if dt_normalized_momentum and not history_secant:
             raise ValueError("dt_normalized_momentum requires history_secant=True")
-        if not (
-            history_clock_cap is None
-            or (isinstance(history_clock_cap, int) and not isinstance(history_clock_cap, bool) and history_clock_cap >= 1)
-        ):
-            raise ValueError("history_clock_cap must be None or a positive integer")
+        _validate_history_clock_cap(history_clock_cap)
         self.channels = channels
         self.history_length = history_length
         self.width = width
@@ -62,7 +64,7 @@ class FlowMatchingForecaster(nn.Module):
         self.ode_steps = ode_steps
         self.candidate_conditions = candidate_conditions
         self.structured_actions = structured_actions
-        self.history_secant = history_secant
+        self.history_secant = bool(history_secant)
         self.dt_normalized_momentum = bool(dt_normalized_momentum)
         self.damping_alpha = float(damping_alpha)
         self.streamwise_conv = bool(streamwise_conv)
@@ -126,12 +128,21 @@ class FlowMatchingForecaster(nn.Module):
                 # The external schedule is queried for the requested target as known at the original issue.
                 # A history frame's regime slot can see only its own causal prefix.
                 length = z.shape[1]
-                prefixes = [self.conditions(conditions, clean_input[:, :end], b[:, :end],
-                                            origin_times_s=origin_times_s, target_times_s=targets,
-                                            regime_drop_mask=regime_drop_mask)
-                            for end in range(1, length + 1)]
-                slots = self.dynamics.condition_in(torch.stack(prefixes, dim=1)) + self.dynamics.slot_embedding
-                effective_lead = min(lead, self.history_clock_cap) if self.history_clock_cap is not None else lead
+                if length > 4:
+                    prefixes = self.conditions(
+                        conditions, clean_input, b, origin_times_s=origin_times_s,
+                        target_times_s=targets, regime_drop_mask=regime_drop_mask, all_prefixes=True,
+                    )
+                else:
+                    prefixes = torch.stack([
+                        self.conditions(conditions, clean_input[:, :end], b[:, :end],
+                                        origin_times_s=origin_times_s, target_times_s=targets,
+                                        regime_drop_mask=regime_drop_mask)
+                        for end in range(1, length + 1)
+                    ], dim=1)
+                slots = self.dynamics.condition_in(prefixes) + self.dynamics.slot_embedding
+                clock_cap = _validate_history_clock_cap(self.history_clock_cap)
+                effective_lead = min(lead, clock_cap) if clock_cap is not None else lead
                 frame_offsets = torch.arange(effective_lead - length, effective_lead, device=z.device)
                 clock = self.history_clock((dt[:, None] * frame_offsets)[..., None])
                 clean = self.dynamics.clean_tokens(clean_input, frame_slots=slots, physical_time_embedding=clock)

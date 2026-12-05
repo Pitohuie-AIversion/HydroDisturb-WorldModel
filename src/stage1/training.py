@@ -18,7 +18,7 @@ class TrainStepResult:
 if torch_available():
     import torch
     import torch.nn.functional as F
-    from .physics.torch_operators import torch_divergence
+    from .physics.torch_operators import torch_build_full_3d_stencil_mask, torch_curl, torch_divergence
 else:  # pragma: no cover - only used when torch is unavailable
     torch = None  # type: ignore[assignment]
 
@@ -45,30 +45,61 @@ class Stage1Trainer:
 
     @staticmethod
     def _masked_mse(pred, target, mask):
-        mask = mask.expand_as(pred)
-        return ((pred - target).square() * mask).sum() / mask.sum().clamp_min(1.0)
+        mask_bool = mask.expand_as(pred) >= 0.5
+        pred_safe = torch.where(torch.isfinite(pred), pred, torch.zeros_like(pred))
+        target_safe = torch.where(torch.isfinite(target), target, torch.zeros_like(target))
+        sq_err = torch.where(mask_bool, (pred_safe - target_safe).square(), torch.zeros_like(pred_safe))
+        return sq_err.sum() / mask_bool.to(pred_safe.dtype).sum().clamp_min(1.0)
 
     def train_step(self, batch: Any) -> TrainStepResult:
         if batch.ndim != 5 or batch.shape[1] != 6:
             raise ValueError("batch must have shape (B,6,D,H,W)")
         self.model.train()
         self.optimizer.zero_grad(set_to_none=True)
+        # Sanitize solid-region non-finite values before Conv3d forward or masked losses.
+        safe_batch = torch.where(torch.isfinite(batch), batch, torch.zeros_like(batch))
+        raw_mask = batch[:, 4:5].detach()
+        mask_bool = raw_mask.ge(0.5) & torch.isfinite(raw_mask)
         use_amp = bool(self.scaler.is_enabled() and getattr(batch, "is_cuda", False))
         with torch.autocast(device_type=batch.device.type, enabled=use_amp):
-            output = self.model(batch)
+            output = self.model(safe_batch)
             pred = output["reconstruction"]
-            mask = batch[:, 4:5].detach().ge(0.5).to(pred.dtype)
-            rec = self._masked_mse(pred[:, :4], batch[:, :4], mask)
-        # Always compute finite-difference divergence in float32 outside autocast
+            rec = self._masked_mse(pred[:, :4], safe_batch[:, :4], mask_bool)
+        # Always compute finite-difference divergence and curl in float32 outside autocast
         # so small physical grid spacing (e.g. h=0.01875m -> 1/(2h)^2=711) never overflows fp16.
-        div = torch_divergence(
+        mask_f32 = mask_bool.float()
+        valid_stencil = torch_build_full_3d_stencil_mask(mask_f32)
+        pred_vel_f32 = torch.where(
+            mask_bool & torch.isfinite(pred[:, :3]),
             pred[:, :3].float(),
-            batch[:, 4:5].float(),
+            torch.zeros_like(pred[:, :3], dtype=torch.float32),
+        )
+        div = torch_divergence(
+            pred_vel_f32,
+            mask_f32,
             spacing=self.config.grid.spacing,
         )
-        mask_f32 = mask.float()
-        div_loss = ((div.square() * mask_f32).sum() / mask_f32.sum().clamp_min(1.0)).to(rec.dtype)
-        vort_loss = pred.new_zeros(())
+        div_sq = torch.where(valid_stencil > 0.5, div.square(), torch.zeros_like(div))
+        div_loss = (div_sq.sum() / valid_stencil.sum().clamp_min(1.0)).to(rec.dtype)
+        if self.config.loss.vorticity_weight > 0.0:
+            target_vel_f32 = torch.where(
+                mask_bool & torch.isfinite(safe_batch[:, :3]),
+                safe_batch[:, :3].float(),
+                torch.zeros_like(safe_batch[:, :3], dtype=torch.float32),
+            )
+            curl_err = torch_curl(
+                pred_vel_f32 - target_vel_f32,
+                mask_f32,
+                spacing=self.config.grid.spacing,
+            )
+            vort_sq = torch.where(
+                valid_stencil > 0.5,
+                curl_err.square().sum(dim=1, keepdim=True),
+                torch.zeros_like(mask_f32),
+            )
+            vort_loss = (vort_sq.sum() / valid_stencil.sum().clamp_min(1.0)).to(rec.dtype)
+        else:
+            vort_loss = rec.new_zeros(())
         loss = (
             self.config.loss.reconstruction_weight * rec
             + self.config.loss.divergence_weight * div_loss

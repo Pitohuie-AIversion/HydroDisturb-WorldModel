@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 
 import torch
@@ -166,11 +167,16 @@ class CleanQueryModeRes(nn.Module):
 
     def compute_rate(self, query: Tensor, spatial_shape_zyx: tuple[int, int, int],
                      *, delta_b_norm: Tensor | None = None) -> Tensor:
-        if self.b_conditioned_delta and delta_b_norm is not None:
-            query = query + self.delta_b_proj(delta_b_norm.to(query.dtype))[:, None, :]
-        return self.latent_rate(query + self.query_mlp(query)).transpose(1, 2).reshape(
-            len(query), self.channels, *spatial_shape_zyx
-        ).float()
+        conditioned = self.b_conditioned_delta and delta_b_norm is not None
+        # Small predicted changes can round to the projection bias under BF16. Keep
+        # the conditioned residual and its readout at parameter precision throughout.
+        precision = torch.autocast(query.device.type, enabled=False) if conditioned else nullcontext()
+        with precision:
+            if conditioned:
+                dtype = self.delta_b_proj.weight.dtype
+                query = query.to(dtype) + self.delta_b_proj(delta_b_norm.to(dtype))[:, None, :]
+            rate = self.latent_rate(query + self.query_mlp(query))
+        return rate.transpose(1, 2).reshape(len(query), self.channels, *spatial_shape_zyx).float()
 
     def forward(self, history_z: Tensor, history_b: Tensor, conditions: Tensor,
                 dt_ctu: Tensor, *, increment_factor: float = 1.0,

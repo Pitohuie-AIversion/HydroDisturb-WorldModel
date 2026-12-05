@@ -1,6 +1,6 @@
 study: G49 paired Stage 1 reconstruction fine-tuning
-root: /root/autodl-tmp/model/g49_stage1_velocity
-source: /root/autodl-tmp/model/g41_full_trajectory/stage1
+root: artifacts/model/g49_stage1_velocity
+source: artifacts/model/g41_full_trajectory/stage1
 parent: stage1/dcae3d_rms_b_epoch_000057_step_000000228.pt
 sha256:
   parent: e08d8acbafc49fadecdc91e20d5c6bd67548e462ae22e246c4f71cb5e977a706

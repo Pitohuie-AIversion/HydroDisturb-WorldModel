@@ -1,19 +1,25 @@
 """Measure H2, H10, H45 and H100 corrections on each model's own development FIFO."""
 from contextlib import ExitStack
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 
-from check_g48_directions import diagnostic
-from diagnose_g47_euler_paths import profile_euler
-from evaluate_g43_rollout import DEVICE, digest, encode_history, frame, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.check_g48_directions import diagnostic
+from scripts.diagnose_g47_euler_paths import profile_euler
+from scripts.evaluate_g43_rollout import DEVICE, digest, encode_history, frame, read, save
 from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import load_codec
-from stage1.io.checkpoint import sha256_file
-from trace_g46_native import SEEDS, case_geometry, centered_metrics
-from train_g48_source_supervision import ARM, CONTROL, OLD, ROOT, setup
+from scripts.score_g43_ensemble import load_codec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+from scripts.trace_g46_native import SEEDS, case_geometry, centered_metrics
+from scripts.train_g48_source_supervision import ARM, CONTROL, OLD, ROOT, setup
 
 LEADS = (2,10,45,100)
 
@@ -68,7 +74,10 @@ def run():
     base,_=setup()
     torch.set_num_threads(2)
     codec=load_codec(base).eval().requires_grad_(False)
-    contract=torch.load(base["sources"]["codec"]["path"],map_location="cpu",mmap=True,weights_only=False)["contract"]
+    codec_path=resolve_repo_path(base["sources"]["codec"]["path"])
+    contract=CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path,expected_sha256=base["sources"]["codec"]["sha256"]
+    )["contract"]
     train=read(ROOT/"train/verification.json")
     models={}
     for arm,folder,key in ((OLD,CONTROL,"control_checkpoint_sha256"),(ARM,ROOT,"checkpoint_sha256")):
@@ -79,7 +88,7 @@ def run():
     for case,issues in base["development"]["origins"].items():
         geom,binding=case_geometry(case)
         mask=torch.as_tensor(geom[0]>.5,device=DEVICE)
-        with h5py.File(Path(base["sources"]["re3m_full_h5"]["path"]).with_name(case+"_wm_full_trajectory.h5")) as h5:
+        with h5py.File(resolve_repo_path(base["sources"]["re3m_full_h5"]["path"]).with_name(case+"_wm_full_trajectory.h5")) as h5:
             for issue in issues:
                 row=read(CONTROL/f"eval/{OLD}/{case}/issue{issue}/row.json")
                 cache=ROOT.parent/"g41_full_trajectory/paired/development_latents"/base["sources"]["codec"]["sha256"]/f"{case}_{issue}.npz"

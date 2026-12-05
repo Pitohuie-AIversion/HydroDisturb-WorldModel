@@ -1,4 +1,9 @@
 """Train one arm of the registered V1.3.2 Stage 1 normalization/readout comparison."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from copy import deepcopy
 import fcntl
@@ -15,8 +20,8 @@ from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.artifact import build_stage1_contract
 from flow3d.training.trainer import Flow3DStage1Trainer
 from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
-from run_architecture_probe_pipeline import isolated_gradients, read, stage1_samples, write
-from verify_candidate_resume import model_state_sha256
+from scripts.run_architecture_probe_pipeline import isolated_gradients, read, stage1_samples, write
+from scripts.verify_candidate_resume import model_state_sha256
 
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "configs/flow3d/stage1.blackwell.yaml"

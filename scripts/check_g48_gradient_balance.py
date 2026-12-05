@@ -1,18 +1,24 @@
 """Measure whether the added H2 loss and original objective give aligned parameter gradients."""
 from contextlib import ExitStack
 from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from evaluate_g43_rollout import read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import read, save
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.training.flow_matching import load_flow_matching
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file
-from train_g43_rollout import TrainingInputs
-from train_g48_source_supervision import ARM, CONTROL, OLD, ROOT, WEIGHT, TerminalCodec, _EulerSource, setup
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+from scripts.train_g43_rollout import TrainingInputs
+from scripts.train_g48_source_supervision import ARM, CONTROL, OLD, ROOT, WEIGHT, TerminalCodec, _EulerSource, setup
 
 
 def flatten(grads,params):
@@ -30,8 +36,11 @@ def comparison(base,extra):
 def run():
     cfg,ref=setup()
     torch.set_num_threads(2)
-    paths={k:Path(s["path"]) for k,s in cfg["sources"].items()}
-    codec=_model_from_payload(torch.load(paths["codec"],map_location="cpu",mmap=True,weights_only=False),"cuda")
+    paths={k:resolve_repo_path(s["path"]) for k,s in cfg["sources"].items()}
+    codec_payload=CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"],expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )
+    codec=_model_from_payload(codec_payload,"cuda")
     codec.head.p_proj.load_state_dict(torch.load(paths["pressure_head"],map_location="cpu",weights_only=True))
     wrapped=TerminalCodec(codec)
     train=read(ROOT/"train/verification.json")

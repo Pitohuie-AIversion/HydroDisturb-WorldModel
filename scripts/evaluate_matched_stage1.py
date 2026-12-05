@@ -1,4 +1,9 @@
 """Score one frozen arm of the V1.3.2 matched Stage 1 comparison on the public development trajectories."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import os
 from pathlib import Path
@@ -15,10 +20,10 @@ from flow3d.models.heads import DirectFieldHead3D, VectorPotentialCurlHead3D
 from flow3d.physics import cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
 from stage1.io.checkpoint import sha256_file
-from check_candidate_development import DEVICE, HISTORY, HORIZON, LONG_LEADS, STARTS
-from check_candidate_development import assess, authenticated, fit_probe, observe
-from run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, codec_precision, read, write
-from train_matched_stage1 import ARMS, SUPPORTED_ARMS
+from scripts.check_candidate_development import DEVICE, HISTORY, HORIZON, LONG_LEADS, STARTS
+from scripts.check_candidate_development import assess, authenticated, fit_probe, observe
+from scripts.run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, codec_precision, read, write
+from scripts.train_matched_stage1 import ARMS, SUPPORTED_ARMS
 
 
 def load_arm(directory, archive, *, compare_wall=False):
@@ -173,7 +178,7 @@ def evaluate(directory, archive, weights, output, *, compare_wall=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     parser.add_argument("--arm-dir", type=Path, required=True)
     parser.add_argument("--clip-weights", type=Path, required=True)
     parser.add_argument("--compare-wall", action="store_true", help="score matched pure/expanded Head-B sidewall diagnostics")

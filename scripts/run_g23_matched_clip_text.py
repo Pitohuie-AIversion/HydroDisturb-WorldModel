@@ -1,4 +1,9 @@
 """Test the V1.3.2 empty-text versus Reynolds-template training comparison on the G20 pure-Curl codec."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from datetime import datetime, timezone
 import fcntl
@@ -14,8 +19,8 @@ from flow3d.data.latent_cache import load_latent_cache
 from flow3d.models.clip_text import CLIP_SHA256, FrozenCLIPPrompts
 from flow3d.training.flow_matching import load_flow_matching, save_flow_matching, train_flow_matching
 from stage1.io.checkpoint import sha256_file, sha256_json
-from run_architecture_probe_pipeline import codec_precision, read
-from verify_matched_head_budget import expected_fm_schedule, registered_fm_inputs, verify_fm, verify_fm_weights
+from scripts.run_architecture_probe_pipeline import codec_precision, read
+from scripts.verify_matched_head_budget import expected_fm_schedule, registered_fm_inputs, verify_fm, verify_fm_weights
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -179,7 +184,7 @@ def contrast(result):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     parser.add_argument("--prepare-only", action="store_true", help="verify the frozen template and register the pair on CPU")
     args = parser.parse_args(argv)
     torch.set_num_threads(16)
@@ -203,7 +208,7 @@ def main(argv=None):
         os.environ["FLOW3D_CLIP_WEIGHTS"] = str(root/"g15_architecture_pipeline/candidates/clip/ViT-B-32.pt")
         protocol_sha = sha256_file(protocol)
         empty = train_empty(root, run, spec, protocol_sha)
-        from evaluate_frozen_development_arms import evaluate_arms
+        from scripts.evaluate_frozen_development_arms import evaluate_arms
         empty_model, _ = load_flow_matching(run/"empty/forecaster.pt", device="cuda:0")
         result = evaluate_arms(root, {"empty": forecaster(empty_model, "empty")})
         effects = contrast(result)

@@ -3,6 +3,7 @@ import copy
 import fcntl
 import math
 import os
+import sys
 from collections import Counter
 from pathlib import Path
 from time import monotonic
@@ -12,15 +13,19 @@ import torch
 import yaml
 from torch.utils.data import DataLoader, RandomSampler
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.models import Flow3DStage1Autoencoder, configure_elastic_hardware, resolve_elastic_runtime_plan
 from flow3d.training.artifact import build_stage1_contract
 from flow3d.training.trainer import Flow3DStage1Trainer
-from run_architecture_probe_pipeline import read, write
+from scripts.run_architecture_probe_pipeline import read, write
 from stage1.io.checkpoint import CheckpointManager, restore_rng_state, sha256_file, sha256_json
-from train_g22_mode_res import register
+from scripts.train_g22_mode_res import register
 
-ROOT = Path("/root/autodl-tmp/model/g50_stage1_full3")
+ROOT = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model")) / "g50_stage1_full3"
 DATA = ROOT / "data"
 TRAIN = ROOT / "train"
 PROFILE = Path(__file__).resolve().parents[1] / "configs/flow3d/stage1.blackwell.yaml"

@@ -1,4 +1,9 @@
 """Verify the matched pure/expanded Stage 1 pair on registered CFD frames without weight updates."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 
 import argparse
 from copy import deepcopy
@@ -17,9 +22,9 @@ from flow3d.data.stage1_sources import PROJECT_SOURCES, resolve_stage1_files
 from flow3d.training.probe import physics_probe_losses
 from stage1.io.checkpoint import sha256_file, sha256_json
 
-from run_architecture_probe_pipeline import frame_sample, read
-import train_matched_stage1 as matched
-from verify_candidate_resume import model_state_sha256
+from scripts.run_architecture_probe_pipeline import frame_sample, read
+import scripts.train_matched_stage1 as matched
+from scripts.verify_candidate_resume import model_state_sha256
 
 
 PAIR = ("rms_b", "rms_b_expanded")

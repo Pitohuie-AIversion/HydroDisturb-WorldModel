@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import json
 import os
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,13 +17,17 @@ import numpy as np
 import torch
 import yaml
 
-from check_g43_rollout_design import PROJECT, check_sources, digest, read
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import PROJECT, check_sources, digest, read
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.data.schema import convert_h5_6channel_to_field_and_geometry, denormalize_star_to_si
 from flow3d.training.flow_matching import load_flow_matching, save_flow_matching
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file, sha256_json
-from verify_candidate_resume import model_state_sha256
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from scripts.verify_candidate_resume import model_state_sha256
 
 
 def checked_schedule(cfg, paths, phase, segments):
@@ -180,6 +185,11 @@ def train_arm(variant, cfg, config_hash, paths, root, data, codec, codec_digest,
         assert base_meta["codec_sha256"] == cfg["sources"]["codec"]["sha256"] and base_meta["training_secant"]
         assert base_meta["cache_manifest_sha256"] == cfg["sources"]["train_latents"]["sha256"]
         assert base_meta["training_seed"] == tuning["seed"] and model.history_length == 4 and model.ode_steps == 4
+        clock_cap = tuning.get("history_clock_cap", 2)
+        if clock_cap is not None:
+            model.history_clock_cap = int(clock_cap)
+        if tuning.get("train_secant") is False:
+            model.history_secant = False
         bindings = {
             "arm": variant, "parent_step": parent_step, "parent_checkpoint_sha256": base["checkpoint_sha256"],
             "parent_optimizer_sha256": base["optimizer_sha256"], "parent_parameter_sha256": base["final_parameter_sha256"],
@@ -259,7 +269,8 @@ def train_arm(variant, cfg, config_hash, paths, root, data, codec, codec_digest,
                     assert model_state_sha256(codec.state_dict()) == codec_digest
                     meta = {**base_meta, "format": "flow3d.g43.rollout_training.v1", "training_arm": variant,
                             "optimizer_updates": step, "target_leads": [1, horizon], "pressure_head_sha256": bindings["pressure_head_sha256"],
-                            "paired_schedule_sha256": bindings["schedule_sha256"]}
+                            "paired_schedule_sha256": bindings["schedule_sha256"],
+                            "history_clock_cap": model.history_clock_cap, "history_secant": model.history_secant}
                     path = final if step == end else dest / "progress" / f"update{step}"
                     save_checkpoint(path, model, opt, meta, bindings, records, codec_digest,
                                     max(previous_peak, torch.cuda.max_memory_allocated(device)),
@@ -288,7 +299,10 @@ def run(args):
     torch.backends.cudnn.deterministic = flags["cudnn_deterministic"]
     torch.set_num_threads(cfg["fine_tuning"]["cpu_threads"])
     device = torch.device("cuda:0")
-    codec = _model_from_payload(torch.load(paths["codec"], map_location="cpu", weights_only=False, mmap=True), device)
+    codec_payload = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )
+    codec = _model_from_payload(codec_payload, device)
     codec.head.p_proj.load_state_dict(torch.load(paths["pressure_head"], map_location="cpu", weights_only=True), strict=True)
     assert all(not p.requires_grad for p in codec.parameters())
     codec_hash = model_state_sha256(codec.state_dict())
@@ -307,6 +321,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=PROJECT / "configs/flow3d/g43_rollout_design.yaml")
-    parser.add_argument("--output", type=Path, default=Path("/root/autodl-tmp/model/g43_rollout_design/train"))
+    default_output = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model")) / "g43_rollout_design/train"
+    parser.add_argument("--output", type=Path, default=default_output)
     parser.add_argument("--arms", nargs="+", choices=("A", "B", "C", "C_K2", "C_K4"), default=("B", "C", "A"))
     run(parser.parse_args())

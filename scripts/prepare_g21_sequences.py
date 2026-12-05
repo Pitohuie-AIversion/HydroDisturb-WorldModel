@@ -1,5 +1,10 @@
 """Encode the sealed G21 training solutions using the frozen G20 pure-Curl encoder."""
 from __future__ import annotations
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 
 import argparse
 import fcntl
@@ -16,7 +21,7 @@ from flow3d.data.adapters import _source_key
 from flow3d.data.latent_cache import load_latent_cache
 from flow3d.data.normalization import Flow3DNormalizer
 from flow3d.data.stage1_sources import PROJECT_SOURCES
-from run_architecture_probe_pipeline import codec_precision, frame_sample
+from scripts.run_architecture_probe_pipeline import codec_precision, frame_sample
 from stage1.io.checkpoint import sha256_bytes, sha256_file
 
 

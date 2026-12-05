@@ -1,7 +1,7 @@
 """Controlled multi-step rollout FM objectives on frozen four-frame Stage 1 histories."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 import math
@@ -149,11 +149,14 @@ def rollout_objective(
     regime_drop_mask: Tensor | None = None,
     physical_weight: float = 1.0,
     observed_history_z: Tensor | None = None,
+    intermediate_si_targets: Mapping[int, Tensor] | None = None,
+    refresh_after: Sequence[int] = (),
+    clock_cap: bool = True,
 ) -> RolloutLoss:
     """A retains the G41 loss; B adds terminal SI supervision; C opens the z/b FIFO gradient.
 
-    z and b contain four observations followed by native CFD targets. Only the first four
-    enter the historical state. The two RNG streams reproduce the registered G41 draws.
+    z and b start with model.history_length observations followed by native CFD targets.
+    Only the observations enter the initial historical state. The two RNG streams reproduce the registered G41 draws.
     The terminal Euler sample starts at the supervised lead's *noise source*, separately
     from the interpolated CFM bridge, and consumes no additional random numbers.
     A computes this final sample without gradient for equal integration counts; the
@@ -162,17 +165,28 @@ def rollout_objective(
     Supply a differentiable decode_si callback using the frozen, calibrated codec,
     sample geometries and spacings. trace keeps pre-detach forecast nodes for gradient
     diagnostics. Differentiate physical (terminal only) to test cross-step credit.
-    observed_history_z can supply four live encoder outputs for joint fine-tuning.
+    observed_history_z can supply live encoder outputs for joint fine-tuning.
     Reference latents and backgrounds in z/b remain detached targets.
+    Optional intermediate SI labels receive equal weight with the final SI label.
+    A reset after lead n gives the control the observed history window ending at n for
+    its following prediction. Issue time, target cadence and loss scales stay fixed.
+    clock_cap enables the legacy lead-two cap when the model has no configured cap.
     """
     if arm not in ("A", "B", "C") or not isinstance(horizon, int) or isinstance(horizon, bool) or horizon < 2:
         raise ValueError("expected arm A/B/C and integer horizon >= 2")
-    if model.history_length != 4 or model.ode_steps != 4:
-        raise ValueError("the paired rollout objective requires four history frames and four Euler evaluations")
-    if z.ndim != 6 or z.shape[1] < 4 + horizon or b.shape != (*z.shape[:2], 6):
-        raise ValueError("expected cached four-frame history and native z/b targets through the final lead")
+    history = model.history_length
+    if model.ode_steps != 4:
+        raise ValueError("the paired rollout objective requires four Euler evaluations")
+    if z.ndim != 6 or z.shape[1] < history + horizon or b.shape != (*z.shape[:2], 6):
+        raise ValueError("expected cached history and native z/b targets through the final lead")
     if arm != "A" and (decode_si is None or target_si is None or fluid_mask is None):
         raise ValueError("physical endpoint supervision needs a frozen SI decoder, target and fluid mask")
+    extra_fields = dict(intermediate_si_targets or {})
+    resets = set(refresh_after)
+    if any(type(i) is not int or not 1 <= i < horizon for i in (*extra_fields, *resets)):
+        raise ValueError("intermediate SI and history reset leads must be integers in [1, horizon)")
+    if arm == "A" and extra_fields:
+        raise ValueError("intermediate SI targets require a physical field objective")
     if not math.isfinite(near_wall_weight) or near_wall_weight < 0.0:
         raise ValueError("near_wall_weight must be finite and non-negative")
     if not math.isfinite(wall_sdf_tau) or wall_sdf_tau <= 0.0:
@@ -208,23 +222,24 @@ def rollout_objective(
         )
 
     z, b = z.detach(), b.detach()
-    hz, hb = z[:, :4], b[:, :4]
+    hz, hb = z[:, :history], b[:, :history]
     if observed_history_z is not None:
         if observed_history_z.shape != hz.shape or observed_history_z.device != hz.device:
-            raise ValueError("live encoder history must match the four registered latent history frames")
+            raise ValueError("live encoder history must match the registered latent history frames")
         hz = observed_history_z
     su, sp = hb[:, -1, 4:].unbind(-1)
     units = torch.stack((su, su, su, sp, su, sp), -1).clamp_min(1e-6)
-    clock_cap = None
-    if horizon > 2 and model.candidate_conditions and getattr(model, "history_clock_cap", None) is None:
+    capped_clock = None
+    if clock_cap and horizon > 2 and model.candidate_conditions and getattr(model, "history_clock_cap", None) is None:
         dt = z.new_tensor([condition_cadence(c, "dt_ctu", required=True) for c in conditions])
-        clock_cap = (dt[:, None] * torch.arange(-2, 2, device=z.device))[..., None]
+        capped_clock = (dt[:, None] * torch.arange(2 - history, 2, device=z.device))[..., None]
 
     if regime_drop_mask is None and getattr(model, "history_regime_dropout", 0.0) > 0.0 and model.training:
         regime_drop_mask = torch.rand(len(z), generator=supervised_rng, device=z.device) < model.history_regime_dropout
     ctx_kwargs = {"regime_drop_mask": regime_drop_mask} if regime_drop_mask is not None else {}
 
     vectors, backgrounds, states = [], [], []
+    field_errors = []
     for lead in range(1, horizon + 1):
         terminal = lead == horizon
         supervised = lead in leads_set
@@ -234,20 +249,20 @@ def rollout_objective(
             noise = torch.randn(hz.shape, dtype=hz.dtype, device=hz.device, generator=context_rng)
             # Cap only the internal clock. context() still sees the physical target time.
             clock_hook = nullcontext()
-            if lead > 2 and clock_cap is not None:
-                clock_hook = model.history_clock.register_forward_pre_hook(lambda _module, _args: (clock_cap,))
+            if lead > 2 and capped_clock is not None:
+                clock_hook = model.history_clock.register_forward_pre_hook(lambda _module, _args: (capped_clock,))
             with clock_hook:
                 ctx = model.context(hz, hb, conditions, times, lead, clean_input=hz + context_noise * noise, **ctx_kwargs)
         if supervised:
             eps = torch.randn(ctx.last.shape, dtype=hz.dtype, device=hz.device, generator=supervised_rng)
             source = ctx.last + model.source_sigma * eps
             tau = torch.rand(len(z), device=z.device, generator=supervised_rng)
-            bridge, tangent = straight_bridge(source, z[:, 3 + lead], tau)
+            bridge, tangent = straight_bridge(source, z[:, history - 1 + lead], tau)
             pred_vel = model.velocity(ctx, bridge, tau)
             vectors.append(_weighted_latent_mse(pred_vel, tangent.detach(), latent_weights))
-            backgrounds.append(((ctx.next_b - b[:, 3 + lead]) / units).square().mean())
+            backgrounds.append(((ctx.next_b - b[:, history - 1 + lead]) / units).square().mean())
 
-        track_sample = arm != "A" if terminal else track_history
+        track_sample = arm != "A" if terminal else track_history or lead in extra_fields
         with nullcontext() if track_sample else torch.no_grad():
             if not terminal or not supervised:
                 eps = torch.randn(ctx.last.shape, dtype=hz.dtype, device=hz.device, generator=rollout_rng)
@@ -256,7 +271,15 @@ def rollout_objective(
         next_b = ctx.next_b
         if trace:
             states.append((next_z, next_b))
-        if not terminal:
+        if arm != "A" and (terminal or lead in extra_fields):
+            field_errors.append(_field_losses(
+                decode_si(next_z, next_b), target_si if terminal else extra_fields[lead],
+                fluid_mask, units, near_wall_weight=near_wall_weight,
+                wall_sdf_tau=wall_sdf_tau, sdf_over_d=sdf_tensor,
+            ))
+        if lead in resets:
+            hz, hb = z[:, lead:lead + history], b[:, lead:lead + history]
+        elif not terminal:
             if arm != "C":
                 next_z, next_b = next_z.detach(), next_b.detach()
             hz = torch.cat((hz[:, 1:], next_z[:, None]), dim=1)
@@ -265,16 +288,10 @@ def rollout_objective(
     cfm, background = torch.stack(vectors), torch.stack(backgrounds)
     total = cfm.mean() + background.mean()
     velocity_mse = pressure_mse = physical = total.new_zeros(())
-    if arm != "A":
-        velocity_mse, pressure_mse = _field_losses(
-            decode_si(next_z, next_b),
-            target_si,
-            fluid_mask,
-            units,
-            near_wall_weight=near_wall_weight,
-            wall_sdf_tau=wall_sdf_tau,
-            sdf_over_d=sdf_tensor,
-        )
+    if field_errors:
+        velocity_mse, pressure_mse = field_errors[0]
+        if len(field_errors) > 1:
+            velocity_mse, pressure_mse = (torch.stack(values).mean() for values in zip(*field_errors))
         physical = 0.5 * (velocity_mse + pressure_mse)
         total = total + float(physical_weight) * physical
     return RolloutLoss(cfm, background, velocity_mse, pressure_mse, physical, total, tuple(states))

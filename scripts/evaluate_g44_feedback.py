@@ -5,15 +5,21 @@ from __future__ import annotations
 import argparse
 import fcntl
 import importlib.util
+import os
 from pathlib import Path
+import sys
 
-import evaluate_g43_rollout as native
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import scripts.evaluate_g43_rollout as native
 import numpy as np
 import yaml
 
 from stage1.io.checkpoint import sha256_file
 
-ROOT = Path("/root/autodl-tmp/model/g44_stage2_feedback")
+ROOT = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model")) / "g44_stage2_feedback"
 OLD = ROOT.parent / "g43_rollout_design"
 ARMS = ("A_off", "B_off", "B_balanced")
 SEEDS = list(range(9100, 9116))

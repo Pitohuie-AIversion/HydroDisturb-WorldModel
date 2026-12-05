@@ -1,4 +1,9 @@
 """Train and verify the registered G21 horizon × source-noise comparison on frozen Stage 1 latents."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from contextlib import nullcontext
 import fcntl
@@ -21,7 +26,7 @@ from flow3d.models.flow_matching import FlowMatchingForecaster, straight_bridge
 from flow3d.training.flow_matching import MEMBER_SEEDS, load_flow_matching, save_flow_matching
 from flow3d.training.forecast import _sequence
 from stage1.io.checkpoint import sha256_file, sha256_json
-from verify_candidate_resume import model_state_sha256
+from scripts.verify_candidate_resume import model_state_sha256
 
 
 ARMS = {f"h{horizon}_sigma{sigma}": (horizon, sigma)
@@ -42,7 +47,7 @@ def read(path):
 
 def registered_study(run_dir):
     """Read the original pre-training registration and check the assumptions used by this implementation."""
-    from prepare_g21_sequences import CODEC_DIGEST
+    from scripts.prepare_g21_sequences import CODEC_DIGEST
 
     raw = (Path(run_dir) / "study_design.json").read_bytes()
     digest = sha256(raw).hexdigest()
@@ -367,7 +372,7 @@ def main(argv=None):
         directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".g21.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        from prepare_g21_sequences import load_g21_sequences
+        from scripts.prepare_g21_sequences import load_g21_sequences
 
         data_path = data_dir / "manifest.json"
         manifest = read(data_path)

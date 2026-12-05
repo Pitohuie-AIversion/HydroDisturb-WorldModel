@@ -1,4 +1,9 @@
 """Run the FlowWorld3D architecture branches and bind the diagram to the resulting evidence."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from collections import Counter
 import json
@@ -234,7 +239,7 @@ def check_candidate_training(directory, candidate, *, previous_candidate=None):
                                                         "rng_state_exact", "loader_state_exact", "metrics_exact"))):
         raise ValueError("resumed candidate did not reproduce the next uninterrupted update")
     if previous_candidate is not None:
-        from verify_candidate_resume import model_state_sha256
+        from scripts.verify_candidate_resume import model_state_sha256
 
         expected = previous_candidate["codec"]["resume_verification"]
         actual = model_state_sha256(saved["model_state_dict"])
@@ -322,7 +327,7 @@ def audit(root, out, *, fresh=False):
                 raise ValueError("raw-history forecast has changed")
     candidate = records["candidates/verification.json"]
     if has_wall_flux:
-        from check_cylinder_wall_flux import evaluate_archive
+        from scripts.check_cylinder_wall_flux import evaluate_archive
 
         verify_wall_replay(records[WALL_FLUX_REPORT], evaluate_archive(root, out/"candidates"))
     official_training = candidate.get("format") == "flow3d.candidate.official-stage1.v2"

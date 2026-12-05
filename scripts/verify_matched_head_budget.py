@@ -1,4 +1,9 @@
 """Read-only CPU verification of the G20 matched Head-B training budgets and frozen weights."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from hashlib import sha256
 from io import BytesIO
@@ -14,9 +19,9 @@ from flow3d.data.stage1_sources import PROJECT_SOURCES
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.models.flow_matching import FlowMatchingForecaster
 from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
-from run_architecture_probe_pipeline import read
-from train_matched_stage1 import arm_config
-from verify_candidate_resume import model_state_sha256
+from scripts.run_architecture_probe_pipeline import read
+from scripts.train_matched_stage1 import arm_config
+from scripts.verify_candidate_resume import model_state_sha256
 
 
 def expected_frame_orders(rows, epochs, seed):
@@ -260,7 +265,7 @@ def verify_fm(directory, split_hash, source_inputs, budget, settings, stage1):
 
 def verify_head_budget(archive_root, run):
     """Recompute both budgets from registration and verify the actual artifacts on CPU."""
-    from run_matched_architecture import common_batch, protocol
+    from scripts.run_matched_architecture import common_batch, protocol
 
     root, run = Path(archive_root), Path(run)
     spec = read(run / "protocol.json")

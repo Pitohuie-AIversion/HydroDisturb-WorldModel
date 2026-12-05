@@ -4,22 +4,27 @@ import csv
 import json
 import os
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 
-from evaluate_g21_stage2 import scores
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.evaluate_g21_stage2 import scores
 from flow3d.data.adapters import _grid_spacing
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
-from score_g43_ensemble import digest, field, write_json
+from scripts.score_g43_ensemble import digest, field, write_json
 from stage1.io.checkpoint import sha256_file
 
 
-MODEL = Path("/root/autodl-tmp/model")
+MODEL = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
 RUN = MODEL / "g52_stage2_full"
 G48 = MODEL / "g48_h2_source_supervision/eval"
-DATA = Path("/root/autodl-tmp/datasets/world_model")
+DATA = Path(os.environ.get("FLOW3D_DATASET_DIR", _PROJECT_ROOT / "datasets/world_model"))
 SCRIPTS = Path(__file__).resolve().parent
 CASES = {"re40k": [752, 776, 801], "re500k": [1052, 1076, 1101]}
 SEEDS = list(range(9100, 9116))

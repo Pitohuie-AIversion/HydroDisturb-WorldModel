@@ -1,7 +1,7 @@
 schema: flow3d.g47.euler-direction.v1
-output: /root/autodl-tmp/model/g47_euler_direction
+output: artifacts/model/g47_euler_direction
 reference: configs/flow3d/g46_latent_amplification.yaml
-reference_sha256: 20d0928e410ccc1cea2a5382cea2bcb15ca4fd5a6659ba4ff7fcff0d2e7ef759
+reference_sha256: b000f841e5ef71ff5503890821f3bc6ff91e677e3b9cc40160865f099a9f2961
 g46_restore_summary_sha256: 959d9eea71de7e174c75dc31b89c1d76545137aa6a83d8a8ed98321af413687a
 checkpoint_sha256: d80d2fa98a4666ac2260de3eb4cb7931c77da73503b8ef792506a38cd3b1217e
 development:

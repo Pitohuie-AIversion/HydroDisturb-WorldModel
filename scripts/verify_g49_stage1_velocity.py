@@ -2,19 +2,26 @@
 import json
 import math
 from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.field_losses import grid_harmonic_loss
 from flow3d.training.probe import physics_probe_targets
-from stage1.io.checkpoint import sha256_file
-from train_g49_stage1_velocity import DESIGN, SOURCE, SPEC
+from scripts.check_g43_rollout_design import resolve_repo_path
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+from scripts.train_g49_stage1_velocity import DESIGN, SOURCE, SPEC
 
 
 def check_gradients(checkpoint, frame):
-    payload = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
+    ckpt_path = Path(checkpoint)
+    payload = CheckpointManager(ckpt_path.parent).verify_checkpoint(ckpt_path)
     model = Flow3DStage1Autoencoder.from_config(payload["config"]).eval().cuda()
     model.load_state_dict(payload["model_state_dict"])
     folder = SOURCE / "inputs"
@@ -52,7 +59,7 @@ def check_gradients(checkpoint, frame):
 
 
 def run():
-    root = Path(SPEC["root"])
+    root = resolve_repo_path(SPEC["root"])
     arms = {name:json.loads((root / "train" / name / "receipt.json").read_bytes())
             for name in ("control", "control_repeat", "harmonic")}
     for row in arms.values():

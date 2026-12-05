@@ -1,12 +1,17 @@
 """Check G47 member identities, projection and error ledgers, and aggregate paired samples."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import yaml
 
-from diagnose_g47_euler_paths import ARM, CHECKPOINT_SHA, DESIGN, G45, G46, LEADS, ORIGINS, OUT, SEEDS, TAUS
-from evaluate_g43_rollout import read, save
+from scripts.diagnose_g47_euler_paths import ARM, CHECKPOINT_SHA, DESIGN, G45, G46, LEADS, ORIGINS, OUT, SEEDS, TAUS
+from scripts.evaluate_g43_rollout import read, save
 from stage1.io.checkpoint import sha256_file
 
 

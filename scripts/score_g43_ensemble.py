@@ -4,20 +4,26 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 import yaml
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
 from flow3d.data.adapters import _grid_spacing
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.data.schema import convert_h5_6channel_to_field_and_geometry, denormalize_star_to_si
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
 
-PROJECT = Path(__file__).resolve().parents[1]
-RUN = Path("/root/autodl-tmp/model/g43_rollout_design")
+PROJECT = _PROJECT_ROOT
+RUN = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model")) / "g43_rollout_design"
 OLD = RUN.parent / "g42_representation_dynamics_paired"
 ARMS = ("parent", "A", "B", "C", "C_K2", "C_K4")
 MEMBERS = tuple(range(9100, 9116))
@@ -77,12 +83,15 @@ def scores(members, truth):
 
 def load_codec(config):
     sources = config["sources"]
-    for key in ("codec", "pressure_head"):
-        if sha256_file(sources[key]["path"]) != sources[key]["sha256"]:
-            raise ValueError(f"Changed {key}")
-    payload = torch.load(sources["codec"]["path"], weights_only=False, map_location="cpu", mmap=True)
+    codec_path = resolve_repo_path(sources["codec"]["path"])
+    head_path = resolve_repo_path(sources["pressure_head"]["path"])
+    if sha256_file(head_path) != sources["pressure_head"]["sha256"]:
+        raise ValueError("Changed pressure_head")
+    payload = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=sources["codec"]["sha256"]
+    )
     model = _model_from_payload(payload, "cuda")
-    model.head.p_proj.load_state_dict(torch.load(sources["pressure_head"]["path"], weights_only=True))
+    model.head.p_proj.load_state_dict(torch.load(head_path, weights_only=True))
     return model
 
 

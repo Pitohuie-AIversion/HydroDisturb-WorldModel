@@ -7,21 +7,27 @@ import json
 import math
 from dataclasses import asdict
 from pathlib import Path
+import sys
 from time import monotonic
 
 import numpy as np
 import torch
 import yaml
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.trainer import Flow3DStage1Trainer
+from scripts.check_g43_rollout_design import resolve_repo_path
 from stage1.io.checkpoint import CheckpointManager, restore_rng_state, sha256_file, sha256_json
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = _PROJECT_ROOT
 DESIGN = PROJECT / "configs/flow3d/g49_stage1_velocity.yaml"
 SPEC = yaml.safe_load(DESIGN.read_bytes())
-SOURCE = Path(SPEC["source"])
+SOURCE = resolve_repo_path(SPEC["source"])
 
 
 def load_batches():
@@ -77,8 +83,9 @@ def calibrate(model, batch, items, ratio):
 
 def run(arm, destination):
     start_file = SOURCE / SPEC["parent"]
-    assert sha256_file(start_file) == SPEC["sha256"]["parent"]
-    parent = torch.load(start_file, map_location="cpu", mmap=True, weights_only=False)
+    parent = CheckpointManager(start_file.parent).verify_checkpoint(
+        start_file, expected_sha256=SPEC["sha256"]["parent"]
+    )
     assert (parent["epoch"], parent["global_step"]) == (57, 228)
     manager = CheckpointManager(destination, model_name=parent["model_name"], contract=parent["contract"])
     final = destination / f'{parent["model_name"]}_epoch_000060_step_000000240.pt'

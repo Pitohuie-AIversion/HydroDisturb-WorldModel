@@ -9,7 +9,9 @@ enstrophy, 3D kinetic energy spectrum E(k)), saves JSON report, and generates 3 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -21,7 +23,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT / "src") not in sys.path:
+if importlib.util.find_spec("flow3d") is None and str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
 import torch
@@ -524,7 +526,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="G1 Head-A vs Head-B held-out test evaluation")
     parser.add_argument("--head-a-dir", type=str, required=True)
     parser.add_argument("--head-b-dir", type=str, required=True)
-    parser.add_argument("--dataset-dir", type=str, default="/root/autodl-tmp/datasets/world_model")
+    default_dataset = os.environ.get("FLOW3D_DATASET_DIR", str(REPO_ROOT / "datasets/world_model"))
+    parser.add_argument("--dataset-dir", type=str, default=default_dataset)
     parser.add_argument("--out-dir", type=str, required=True)
     parser.add_argument("--device", type=str, default="cuda:0")
     args = parser.parse_args()

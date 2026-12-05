@@ -3,49 +3,49 @@ purpose: paired short-rollout fine-tuning of the frozen-codec G41 conditional FM
 status: design_and_zero_update_preflight
 sources:
   forecaster:
-    path: /root/autodl-tmp/model/g41_full_trajectory/paired/training/update270/forecaster.pt
+    path: artifacts/model/g41_full_trajectory/paired/training/update270/forecaster.pt
     sha256: 3afac304f17cf7943939a9bf3ae9da16601d8c58ede8ac6892dcffa8260e0c1d
   optimizer:
-    path: /root/autodl-tmp/model/g41_full_trajectory/paired/training/update270/optimizer.pt
+    path: artifacts/model/g41_full_trajectory/paired/training/update270/optimizer.pt
     sha256: fe6133deb112ab402ce715f248bdb8a3da7b5f4425f6cb12c74eeb56ea10b142
   codec:
-    path: /root/autodl-tmp/model/g41_full_trajectory/paired/codec/dcae3d_rms_b_frozen_epoch_000060_step_000000240.pt
+    path: artifacts/model/g41_full_trajectory/paired/codec/dcae3d_rms_b_frozen_epoch_000060_step_000000240.pt
     sha256: d7fe5914afa2f256cd1a062931cb07c4896fb53231ad6ffa467f0077a7764ebf
   pressure_head:
-    path: /root/autodl-tmp/model/flow3d_diagnosis_20261202/stage1/p_proj_g41_full.pt
+    path: artifacts/model/flow3d_diagnosis_20261202/stage1/p_proj_g41_full.pt
     sha256: 30a7a905ce2c8be5149f8cd9bd565eb31d61134650dd041a8b9db24f9ca73fe7
   schedule:
-    path: /root/autodl-tmp/model/g41_full_trajectory/stage2/schedule.json
+    path: artifacts/model/g41_full_trajectory/stage2/schedule.json
     sha256: 5c38d7ad73dcecf16f7c8b06f33eaf7f87c3075359f562aed0c09d729059cb80
   segments:
-    path: /root/autodl-tmp/model/g41_full_trajectory/stage2/normalized/segments.json
+    path: artifacts/model/g41_full_trajectory/stage2/normalized/segments.json
     sha256: 0e2979a24032223be51aa27bd9a293b2de756e10cf74cf1f7c5c402614ce7034
   train_latents:
-    path: /root/autodl-tmp/model/g41_full_trajectory/paired/train_latents/manifest.json
+    path: artifacts/model/g41_full_trajectory/paired/train_latents/manifest.json
     sha256: 60e4db4ed6092bbd433eecc2beee0cc4b9eb371952e92c272a6b5c3c0c5a95b8
   re300k_frames_manifest:
-    path: /root/autodl-tmp/model/g21_training_period_diagnostic/sources/manifest.json
+    path: artifacts/model/g21_training_period_diagnostic/sources/manifest.json
     sha256: ec92459d1f4cd616350e20fc6807e4ad7a22a24f3ba22f8ebbffd7bf82e55535
   re300k_attributes_h5:
-    path: /root/autodl-tmp/datasets/world_model/re300k_wm_50steps.h5
+    path: datasets/world_model/re300k_wm_50steps.h5
     sha256: 66f3e7dda0c9311aa4ac1a53b94f7099c1a80e5b83da22c42fec669417cfa855
   re3m_full_h5:
-    path: /root/autodl-tmp/datasets/world_model/re3m_wm_full_trajectory.h5
+    path: datasets/world_model/re3m_wm_full_trajectory.h5
     sha256: 394495a4155f5ee0cb11c5a625cc08482093ebc9be7851c6dac9e9f32b914e0f
   development_archive:
-    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/eval/summary.json
+    path: artifacts/model/g42_representation_dynamics_paired/eval/summary.json
     sha256: 0a879ecd31a4490c2de028a2da58d9b2ce972ad27bdc297074aa8f0529142f44
   calibrated_pressure_archive:
-    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/audit/calibration270.json
+    path: artifacts/model/g42_representation_dynamics_paired/audit/calibration270.json
     sha256: d27fd7f200bfc0422081d1d20df2f0b33e9ad1458d3af9f002ad263d2bbbf813
   phase_protocol:
-    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/phase/protocol.md
+    path: artifacts/model/g42_representation_dynamics_paired/phase/protocol.md
     sha256: c1bd9fa69c4119490a6e91c8bfd30d60990629d4fd1a00982fe1af567633602c
   phase_archive:
-    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/phase/results.json
+    path: artifacts/model/g42_representation_dynamics_paired/phase/results.json
     sha256: ae8bfe4ba1b0ea2da21c0752c356e658788edec36993d5c4d3133fe6af90e3f6
   probability_archive:
-    path: /root/autodl-tmp/model/g42_representation_dynamics_paired/audit/ensemble_scores.json
+    path: artifacts/model/g42_representation_dynamics_paired/audit/ensemble_scores.json
     sha256: c6dfe73b4c591da58f098b12ef34e0d5eb9d02ec284898fc930d7fff0b38670c
 
 schedule:

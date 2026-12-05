@@ -1,10 +1,16 @@
 """Cross-check the three G46 interventions and account for growth on each native trajectory."""
 from pathlib import Path
+import sys
 
 import numpy as np
 import yaml
 
-from evaluate_g43_rollout import PROJECT, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import PROJECT, read, save
 from stage1.io.checkpoint import sha256_file
 
 DESIGN = PROJECT / "configs/flow3d/g46_latent_amplification.yaml"
@@ -43,7 +49,7 @@ def means(records):
 
 def verify():
     design = yaml.safe_load(DESIGN.read_bytes())
-    root, archive = Path(design["output"]), Path(design["archive"])
+    root, archive = resolve_repo_path(design["output"]), resolve_repo_path(design["archive"])
     assert sha256_file(PROJECT / design["reference"]) == design["reference_sha256"]
     assert sha256_file(archive / "audit/normalized_velocity.json") == design["g45_normalized_velocity_sha256"]
     latent = read(root / "audit/latent_displacement.json")

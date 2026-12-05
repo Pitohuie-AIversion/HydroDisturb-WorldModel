@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,9 @@ from tempfile import NamedTemporaryFile
 
 import h5py
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if importlib.util.find_spec("flow3d") is None and str(_REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "src"))
 
 from flow3d.data.inspect import inspect_single_source
 from stage1.io.checkpoint import sha256_file, sha256_json

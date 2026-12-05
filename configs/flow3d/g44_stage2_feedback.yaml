@@ -1,7 +1,7 @@
 schema: flow3d.g44.stage2-feedback.v1
 reference: configs/flow3d/g43_rollout_design.yaml
-reference_sha256: 8a65ea3af0a6524b0ff48e417e64b5648c58c222ebc4bccd548d1c4582dca4be
-output: /root/autodl-tmp/model/g44_stage2_feedback
+reference_sha256: 922f7c6945689d17b275500ebffd52c5b4389e5f34dc27cba0a73f5de610bdb4
+output: artifacts/model/g44_stage2_feedback
 controls: {A_on: G43/A/update540, B_on: G43/B/update540}
 new_arms:
   A_off: {history_secant_training: false, objective: A, sampling: g43_matched}

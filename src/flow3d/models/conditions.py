@@ -170,9 +170,9 @@ class ConditionEncoder(nn.Module):
 
     def forward(self, conditions: Sequence[Mapping | Flow3DConditions], history_z: Tensor, history_b: Tensor,
                 *, origin_times_s: Sequence[float], target_times_s: Sequence[float],
-                regime_drop_mask: Tensor | None = None) -> Tensor:
-        if history_z.ndim not in (4, 6) or not 1 <= history_z.shape[1] <= 4:
-            raise ValueError("expected z[B,L,S,C] or z[B,L,C,Z,Y,X] with 1..4 history frames")
+                regime_drop_mask: Tensor | None = None, all_prefixes: bool = False) -> Tensor:
+        if history_z.ndim not in (4, 6) or history_z.shape[1] < 1:
+            raise ValueError("expected z[B,L,S,C] or z[B,L,C,Z,Y,X] with at least one history frame")
         batch, length = history_z.shape[:2]
         if (not batch or history_b.shape != (batch, length, 6) or len(conditions) != batch
                 or len(origin_times_s) != batch or len(target_times_s) != batch):
@@ -212,11 +212,21 @@ class ConditionEncoder(nn.Module):
         b = history_b.float()
         b = torch.sign(b) * torch.log1p(b.abs())
         summary = torch.cat((b, z_mean[..., None], z_rms[..., None]), dim=-1)
-        regime = torch.cat((summary[:, -1], (summary[:, -1] - summary[:, 0]) / max(1, length - 1)), dim=-1)
+        # For a long history, compute each frame summary once and reuse target-time exogenous slots.
+        if all_prefixes:
+            offsets = torch.arange(length, device=summary.device).clamp_min(1)[None, :, None]
+            regime = torch.cat((summary, (summary - summary[:, :1]) / offsets), dim=-1)
+        else:
+            regime = torch.cat((summary[:, -1], (summary[:, -1] - summary[:, 0]) / max(1, length - 1)), dim=-1)
         if regime_drop_mask is not None:
             drop = regime_drop_mask.to(dtype=regime.dtype, device=regime.device)
-            regime = regime * (1.0 - drop[:, None])
         elif self.training and self.history_regime_dropout > 0.0:
             drop = (torch.rand(batch, device=regime.device) < self.history_regime_dropout).to(dtype=regime.dtype)
-            regime = regime * (1.0 - drop[:, None])
-        return torch.stack([layer(x) for layer, x in zip(self.projections, [*external, regime.to(dtype)])], dim=1)
+        else:
+            drop = None
+        if drop is not None:
+            regime = regime * (1.0 - drop.view((batch,) + (1,) * (regime.ndim - 1)))
+        external = [layer(slot) for layer, slot in zip(self.projections, external)]
+        if all_prefixes:
+            external = [slot[:, None].expand(-1, length, -1) for slot in external]
+        return torch.stack([*external, self.projections[-1](regime.to(dtype))], dim=-2)

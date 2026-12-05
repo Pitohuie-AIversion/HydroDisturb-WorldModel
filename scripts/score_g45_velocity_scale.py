@@ -2,21 +2,28 @@
 
 import json
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 import yaml
-from evaluate_g21_stage2 import scores as spatial_scores
-from evaluate_g43_rollout import mean_rms, save
-from score_g43_ensemble import MEMBERS, digest, field, load_codec, scores
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g21_stage2 import scores as spatial_scores
+from scripts.evaluate_g43_rollout import mean_rms, save
+from scripts.score_g43_ensemble import MEMBERS, digest, field, load_codec, scores
 
 from flow3d.data.adapters import _grid_spacing
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from stage1.io.checkpoint import sha256_file
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = _PROJECT_ROOT
 CONFIG = PROJECT / "configs/flow3d/g45_velocity_scale_gradient.yaml"
 CONTROL = "B_off"
 CANDIDATE = "B_stop_sigma"
@@ -32,8 +39,8 @@ def run():
     reference = PROJECT / design["reference"]
     assert sha256_file(reference) == design["reference_sha256"]
     base = yaml.safe_load(reference.read_bytes())
-    root = Path(design["output"])
-    old = Path(design["control"]["root"])
+    root = resolve_repo_path(design["output"])
+    old = resolve_repo_path(design["control"]["root"])
     models = {CONTROL: old, CANDIDATE: root}
     torch.set_num_threads(2)
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -43,7 +50,7 @@ def run():
     summaries = {}
     for case, origins in design["development"]["histories"].items():
         rows = []
-        source = Path(base["sources"]["re3m_full_h5"]["path"]).with_name(
+        source = resolve_repo_path(base["sources"]["re3m_full_h5"]["path"]).with_name(
             f"{case}_wm_full_trajectory.h5"
         )
         with h5py.File(source) as native:

@@ -1,4 +1,9 @@
 """Export one matched Stage 1 arm's train/dev cache and train its registered four-frame conditional FM."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import fcntl
 import math
@@ -13,7 +18,7 @@ from flow3d.data.latent_cache import export_downstream_cache, load_latent_cache
 from flow3d.models.clip_text import CLIP_SHA256
 from flow3d.training.flow_matching import load_flow_matching
 from stage1.io.checkpoint import sha256_file, sha256_json
-from run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, codec_precision, read, write
+from scripts.run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, codec_precision, read, write
 
 
 def train_arm(root, arm_dir, clip_weights, epochs, device):

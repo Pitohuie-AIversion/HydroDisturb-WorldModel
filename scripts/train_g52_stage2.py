@@ -9,27 +9,32 @@ import gc
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from time import monotonic
 
 import numpy as np
 import torch
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.models.flow_matching import FlowMatchingForecaster
 from flow3d.training.flow_matching import load_flow_matching, save_flow_matching
-from stage1.io.checkpoint import sha256_file, sha256_json
-from train_g21_stage2 import endpoint_loss
-from train_g45_stop_sigma import TerminalCodec
-from train_g48_source_supervision import h2_objective
-from verify_candidate_resume import model_state_sha256
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from scripts.train_g21_stage2 import endpoint_loss
+from scripts.train_g45_stop_sigma import TerminalCodec
+from scripts.train_g48_source_supervision import h2_objective
+from scripts.verify_candidate_resume import model_state_sha256
 
 
-ARCHIVE = Path("/root/autodl-tmp/model")
+PROJECT = _PROJECT_ROOT
+ARCHIVE = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model"))
 ROOT = ARCHIVE / "g52_stage2_full"
 STUDY = ARCHIVE / "g30_stage2_training_seeds/study_design.json"
 CLIP = ARCHIVE / "g15_architecture_pipeline/candidates/clip/ViT-B-32.pt"
-PROJECT = Path(__file__).resolve().parents[1]
 CASE_NAMES = ("re300k", "re3m")
 FRAME_COUNTS = (1251, 2001)
 WARM_UPDATES = 270
@@ -239,7 +244,7 @@ def optimize(model, optimizer, data, codec, windows, batch, step, phase, study):
 def new_model(study, seed):
     torch.manual_seed(seed)
     return FlowMatchingForecaster(256, 4, study["width"], study["num_heads"], .05, 4, candidate_conditions=True,
-                                  structured_actions=True, history_secant=False)
+                                  structured_actions=True, history_secant=False, history_clock_cap=2)
 
 
 def measure_batch(size, data, codec, study):
@@ -305,7 +310,9 @@ def train(args):
     device = torch.device("cuda")
     data = Inputs(args.cache, device)
     protocol = bindings(args, data, study)
-    payload = torch.load(data.codec_path, map_location="cpu", mmap=True, weights_only=False)
+    payload = CheckpointManager(data.codec_path.parent).verify_checkpoint(
+        data.codec_path, expected_sha256=data.manifest["codec_sha256"]
+    )
     codec = TerminalCodec(_model_from_payload(payload, device))
     del payload
     if args.benchmark_batches:

@@ -17,7 +17,7 @@ G44 的 B 组在预测第 2 步的物理场时，可以通过缩小背景速度�
 
 原开发门槛为 Re=50 万百步压力低于两帧阻尼外推的 40.99 Pa，尾流至少 2/3 个起点可辨且相位差在 ±45° 内，Re=4 万侧壁法向速度误差不高于 0.04962 m/s。尾流振荡可辨的起点由 1/3 增至 3/3，其中达到相位容差的起点仍为 1/3。该候选未达到三个开发门槛。
 
-![两个开发工况的速度尺度与压力误差](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/scale_and_pressure.png)
+两个开发工况的速度尺度与压力误差（归档路径：`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/scale_and_pressure.png`）
 
 ## 速度尺度的涨跌识别
 
@@ -32,7 +32,7 @@ G44 的 B 组在预测第 2 步的物理场时，可以通过缩小背景速度�
 | 300 万 | 原 B（关直通） | 216 / 0 / 318 | 534 / 0 / 0 | 216/216 | 0/318 | -6.6166% |
 | 300 万 | 截断速度尺度梯度 | 216 / 0 / 318 | 0 / 0 / 534 | 0/216 | 318/318 | +0.0024% |
 
-在 596 个起点上，候选 H1 的速度尺度平均绝对相对误差为 0.0735%，直接保持上一帧尺度为 0.0732%。在 Re=300 万组，候选的单步相对增幅第 10 至 90 百分位为 +0.02427% 至 +0.02438%，同批 CFD 为 −0.08424% 至 +0.09080%。[单步变化幅度分布](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/teacher_step_quantiles.json)
+在 596 个起点上，候选 H1 的速度尺度平均绝对相对误差为 0.0735%，直接保持上一帧尺度为 0.0732%。在 Re=300 万组，候选的单步相对增幅第 10 至 90 百分位为 +0.02427% 至 +0.02438%，同批 CFD 为 −0.08424% 至 +0.09080%。单步变化幅度分布（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/teacher_step_quantiles.json`）
 
 
 自由回填时，下面的计数合并三个各长 100 步的时间窗。各成员的预测尺度先求均值，再比较相邻时刻。速度尺度接近真值和正确预测单步方向是两个独立指标。
@@ -77,7 +77,7 @@ G44 的 B 组在预测第 2 步的物理场时，可以通过缩小背景速度�
 | 50 万 | 262.82 | 266.69 | 267.31 | 271.18 |
 | 4 万 | 2.30 | 2.30 | 2.32 | 2.32 |
 
-[成对成员的压力均值与压力尺度交换](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/pressure_exchange.json)
+成对成员的压力均值与压力尺度交换（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/pressure_exchange.json`）
 
 
 ### 去掉速度尺度后的空间场
@@ -91,7 +91,7 @@ G44 的 B 组在预测第 2 步的物理场时，可以通过缩小背景速度�
 
 百步时，把候选的偏大速度波动乘以原 B 偏小的尺度，速度误差随即下降。两者的误差在读出时相互补偿。对照真实历史一步与自由回填，下一步可逐段检查 Stage 2 预测潜场如何放大解码后的空间波动。
 
-[逐时距归一化速度场与 SI 复核](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/normalized_velocity.json)
+逐时距归一化速度场与 SI 复核（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/normalized_velocity.json`）
 
 
 ## 数据与复现
@@ -100,4 +100,4 @@ G44 的 B 组在预测第 2 步的物理场时，可以通过缩小背景速度�
 
 [实验登记](../configs/flow3d/g45_velocity_scale_gradient.yaml) · [训练实现](../scripts/train_g45_stop_sigma.py) · [前向和梯度核验](../scripts/check_g45_gradient_paths.py) · [原 B 配对结果](Flow3D_G44_Stage2回填与采样对照.md)
 
-[训练收据](/root/autodl-tmp/model/g45_velocity_scale_gradient/train/verification.json) · [开发指标与晋级判据](/root/autodl-tmp/model/g45_velocity_scale_gradient/eval/verification.json) · [逐起点独立复核](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/comparison.json) · [梯度复核](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/gradient_paths.json) · [真实历史尺度](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/teacher_scale.json) · [成员分布及速度尺度交换](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/scale_exchange/summary.json) · [回归测试](/root/autodl-tmp/model/g45_velocity_scale_gradient/audit/regression.log)
+训练收据（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/train/verification.json`） · 开发指标与晋级判据（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/eval/verification.json`） · 逐起点独立复核（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/comparison.json`） · 梯度复核（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/gradient_paths.json`） · 真实历史尺度（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/teacher_scale.json`） · 成员分布及速度尺度交换（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/scale_exchange/summary.json`） · 回归测试（`$FLOW3D_ARCHIVE_ROOT/g45_velocity_scale_gradient/audit/regression.log`）

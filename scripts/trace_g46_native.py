@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -11,12 +12,16 @@ import h5py
 import numpy as np
 import torch
 
-from evaluate_g43_rollout import DEVICE, archived_re500k_inputs, digest, frame, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.evaluate_g43_rollout import DEVICE, archived_re500k_inputs, digest, frame, read, save
 from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import load_codec
+from scripts.score_g43_ensemble import load_codec
 from stage1.io.checkpoint import sha256_file
 
-ARCHIVE = Path("/root/autodl-tmp/model")
+ARCHIVE = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
 G45 = ARCHIVE / "g45_velocity_scale_gradient"
 OUT = ARCHIVE / "g46_latent_amplification/trace"
 ARM = "B_stop_sigma"

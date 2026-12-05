@@ -1,4 +1,9 @@
 """Choose a common Blackwell batch by timing the same full training epoch on every architecture."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import gc
 import math
@@ -11,8 +16,8 @@ from torch.utils.data import DataLoader
 
 from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.training.trainer import Flow3DStage1Trainer
-from run_architecture_probe_pipeline import read, stage1_samples, write
-from train_matched_stage1 import ARMS as LEGACY_ARMS, SUPPORTED_ARMS, arm_config, initial_model
+from scripts.run_architecture_probe_pipeline import read, stage1_samples, write
+from scripts.train_matched_stage1 import ARMS as LEGACY_ARMS, SUPPORTED_ARMS, arm_config, initial_model
 
 
 ARMS = tuple(LEGACY_ARMS)

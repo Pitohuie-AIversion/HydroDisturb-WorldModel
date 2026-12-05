@@ -4,11 +4,18 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
+import sys
 
 import numpy as np
 import yaml
 
-PROJECT = Path(__file__).resolve().parents[1]
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+
+PROJECT = _PROJECT_ROOT
 CONFIG = PROJECT / "configs/flow3d/g44_stage2_feedback.yaml"
 
 
@@ -56,7 +63,7 @@ def main():
     assert sha(ref) == cfg["reference_sha256"]
     original = yaml.safe_load(ref.read_bytes())
     sources = original["sources"]
-    inputs = {k: Path(sources[k]["path"]) for k in ("schedule", "segments")}
+    inputs = {k: resolve_repo_path(sources[k]["path"]) for k in ("schedule", "segments")}
     for k, path in inputs.items():
         assert sha(path) == sources[k]["sha256"]
     archive = json.loads(inputs["schedule"].read_bytes())
@@ -140,7 +147,7 @@ def main():
         "blind_used": False,
         "batches": batches,
     }
-    dest = Path(cfg["output"]) / "balanced_schedule.json"
+    dest = resolve_repo_path(cfg["output"]) / "balanced_schedule.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     blob = json.dumps(receipt, indent=2, allow_nan=False) + "\n"
     if dest.exists():

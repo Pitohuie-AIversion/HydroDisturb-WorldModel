@@ -1,4 +1,9 @@
 """Compare two frozen velocity networks on both sets of H2 histories from the same G47 batches."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -6,12 +11,12 @@ import numpy as np
 import torch
 import yaml
 
-from diagnose_g47_euler_paths import profile_euler
-from evaluate_g43_rollout import DEFAULT, read, save
+from scripts.diagnose_g47_euler_paths import profile_euler
+from scripts.evaluate_g43_rollout import DEFAULT, read, save
 from flow3d.training.flow_matching import load_flow_matching
 from stage1.io.checkpoint import sha256_file
-from train_g43_rollout import TrainingInputs
-from train_g48_source_supervision import ARM, CONTROL, OLD, ROOT, setup
+from scripts.train_g43_rollout import TrainingInputs
+from scripts.train_g48_source_supervision import ARM, CONTROL, OLD, ROOT, setup
 
 
 def diagnostic(profile):

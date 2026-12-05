@@ -1,5 +1,10 @@
 """Fork each archived H10 rollout and independently enable source noise and FM through H45."""
 from __future__ import annotations
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 
 import os
 import time
@@ -10,11 +15,11 @@ import h5py
 import numpy as np
 import torch
 
-from evaluate_g43_rollout import DEVICE, average_dict, digest, frame, read, save
+from scripts.evaluate_g43_rollout import DEVICE, average_dict, digest, frame, read, save
 from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import load_codec
+from scripts.score_g43_ensemble import load_codec
 from stage1.io.checkpoint import sha256_file
-from trace_g46_native import ARCHIVE, ARM, CHECKPOINT_SHA, G45, SEEDS, case_geometry, centered_metrics
+from scripts.trace_g46_native import ARCHIVE, ARM, CHECKPOINT_SHA, G45, SEEDS, case_geometry, centered_metrics
 
 OUT = ARCHIVE / "g46_latent_amplification/forks"
 FORK = 10

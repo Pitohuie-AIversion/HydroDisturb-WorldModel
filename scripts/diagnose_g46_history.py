@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -12,12 +13,17 @@ import numpy as np
 import torch
 import yaml
 
-from evaluate_g43_rollout import DEFAULT, DEVICE, archived_re500k_inputs, digest, encode_history, frame, read, save
-from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import load_codec
-from stage1.io.checkpoint import sha256_file
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
-ARCHIVE = Path("/root/autodl-tmp/model")
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import DEFAULT, DEVICE, archived_re500k_inputs, digest, encode_history, frame, read, save
+from flow3d.training.flow_matching import load_flow_matching
+from scripts.score_g43_ensemble import load_codec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+
+ARCHIVE = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
 G45 = ARCHIVE / "g45_velocity_scale_gradient"
 OUTPUT = ARCHIVE / "g46_latent_amplification/history"
 ARM = "B_stop_sigma"
@@ -168,7 +174,10 @@ def run(out):
     assert model.ode_steps == 4 and model.candidate_conditions and model.history_length == 4
     model.eval().requires_grad_(False)
     codec = load_codec(cfg).eval().requires_grad_(False)
-    contract = torch.load(cfg["sources"]["codec"]["path"], map_location="cpu", mmap=True, weights_only=False)["contract"]
+    codec_path = resolve_repo_path(cfg["sources"]["codec"]["path"])
+    contract = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )["contract"]
     reference = read(G45 / "audit/normalized_velocity.json")
     rows, cases = [], {}
     for case, issues in ORIGINS.items():
@@ -180,7 +189,7 @@ def run(out):
             geom = np.load(base / "geometry.npy")
             binding = read(base / "manifest.json")
             assert digest(geom) == binding["geometry_sha256"]
-        path = Path(cfg["sources"]["re3m_full_h5"]["path"]).with_name(case + "_wm_full_trajectory.h5")
+        path = resolve_repo_path(cfg["sources"]["re3m_full_h5"]["path"]).with_name(case + "_wm_full_trajectory.h5")
         case_rows = []
         with h5py.File(path) as native:
             for issue in issues:

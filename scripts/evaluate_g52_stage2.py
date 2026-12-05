@@ -4,28 +4,33 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import sys
 from time import monotonic
 
 import h5py
 import numpy as np
 import torch
 
-import evaluate_g43_rollout as native
-from evaluate_g21_stage2 import scores as si_scores
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import scripts.evaluate_g43_rollout as native
+from scripts.evaluate_g21_stage2 import scores as si_scores
 from flow3d.cli.predict_from_history import encode_history
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import field, load_codec, scores as distribution_scores
-from score_g49_spatial_energy import Spectrum
-from stage1.io.checkpoint import sha256_file, sha256_json
+from scripts.score_g43_ensemble import field, load_codec, scores as distribution_scores
+from scripts.score_g49_spatial_energy import Spectrum
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
 
 
-ARCHIVE = Path("/root/autodl-tmp/model")
+ARCHIVE = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", _PROJECT_ROOT / "artifacts/model"))
 RUN = ARCHIVE / "g52_stage2_full"
 G48 = ARCHIVE / "g48_h2_source_supervision/eval"
-DATA = Path("/root/autodl-tmp/datasets/world_model")
+DATA = Path(os.environ.get("FLOW3D_DATASET_DIR", _PROJECT_ROOT / "datasets/world_model"))
 MONITOR = {"re40k": [641], "re500k": [941]}
 FINAL = {"re40k": [752, 776, 801], "re500k": [1052, 1076, 1101]}
 DEVICE = native.DEVICE
@@ -236,7 +241,7 @@ def run(args, dest):
     assert meta["cache_manifest_sha256"] == sha256_file(cache_file) and meta["history_clock_cap"] == 2
     assert model.history_length == 4 and not model.history_secant and model.candidate_conditions
     model.requires_grad_(False)
-    payload = torch.load(codec_path, map_location="cpu", mmap=True, weights_only=False)
+    payload = CheckpointManager(codec_path.parent).verify_checkpoint(codec_path, expected_sha256=codec_digest)
     codec = _model_from_payload(payload, DEVICE)
     contract = payload["contract"]
     del payload

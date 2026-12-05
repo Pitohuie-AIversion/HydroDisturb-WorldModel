@@ -6,7 +6,7 @@ G47 发现，Stage 2 在已经回填过预测潜场的 H2，第一次 Euler 求�
 
 G45 对照和 G48 候选都从 G41 第 270 次更新的同一模型和 AdamW 状态起步，沿用相同的 67 个优化器状态、学习率、全局批量 2、270 个批次及其顺序，均停在第 540 次更新。共 540 个窗口，Re=300 万占 534 个，Re=30 万早、晚段各 3 个。逐批核对起点、监督与滚动随机种子及 CFD 标签哈希。两组沿用无仿射 RMSNorm 的 Stage 1、Head-B 与校准压力读出、CLIP 和条件 Flow Matching 的四帧历史；冻结编解码器，保持 G45 对末步物理损失中速度尺度直接梯度的截断。
 
-H1 预测回填至 H2，切断跨 FIFO 的梯度。新增监督直接复用 H2 原生积分的第一次网络输出。每批仍执行 8 次 Euler 速度求值和 2 次随机时刻的直线速度求值。首批所有原损失都与 G45 逐位一致，新增项关于速度输出层权重的梯度范数为 0.002077。单卡 BF16、16 个 CPU 线程下，G48 训练循环耗时 111.68 秒，峰值显存 4.24 GiB，G45 原记录为 111.28 秒、4.24 GiB。[实验配置](../configs/flow3d/g48_h2_source_supervision.yaml) · [训练实现](../scripts/train_g48_source_supervision.py) · [训练核验](/root/autodl-tmp/model/g48_h2_source_supervision/train/verification.json)
+H1 预测回填至 H2，切断跨 FIFO 的梯度。新增监督直接复用 H2 原生积分的第一次网络输出。每批仍执行 8 次 Euler 速度求值和 2 次随机时刻的直线速度求值。首批所有原损失都与 G45 逐位一致，新增项关于速度输出层权重的梯度范数为 0.002077。单卡 BF16、16 个 CPU 线程下，G48 训练循环耗时 111.68 秒，峰值显存 4.24 GiB，G45 原记录为 111.28 秒、4.24 GiB。[实验配置](../configs/flow3d/g48_h2_source_supervision.yaml) · [训练实现](../scripts/train_g48_source_supervision.py) · 训练核验（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/train/verification.json`）
 
 ## 训练 H2 是否学会纠偏
 
@@ -19,9 +19,9 @@ H1 预测回填至 H2，切断跨 FIFO 的梯度。新增监督直接复用 H2 �
 | G48 | G45 | −0.0540 | −0.0685 | 0.005441 | 0.007443 |
 | G48 | G48 | +0.0061 | −0.0481 | 0.005441 | 0.006709 |
 
-沿用各自的 H1 时，首次方向为正的窗口由 0/24 增至 23/24，积分终点 MSE 相对 G45 下降 14.87%。G48 的平均有符号投影分解为历史恢复 −0.04815、去噪 +0.04461、真实流动演化 +0.00565。总投影略为正，历史恢复仍是 0/24 个窗口为正；24 个窗口的积分终点误差仍全部高于各自的含噪源。在完全相同的 G45 历史上换用 G48，积分终点误差也有所下降。[逐窗口交叉实验](/root/autodl-tmp/model/g48_h2_source_supervision/audit/directions.json)
+沿用各自的 H1 时，首次方向为正的窗口由 0/24 增至 23/24，积分终点 MSE 相对 G45 下降 14.87%。G48 的平均有符号投影分解为历史恢复 −0.04815、去噪 +0.04461、真实流动演化 +0.00565。总投影略为正，历史恢复仍是 0/24 个窗口为正；24 个窗口的积分终点误差仍全部高于各自的含噪源。在完全相同的 G45 历史上换用 G48，积分终点误差也有所下降。逐窗口交叉实验（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/audit/directions.json`）
 
-用两组冻结权重分别重放同一批次，另外计算原损失梯度与加权新增损失梯度。在 G48 最终权重上，两者对全部可训练参数的梯度余弦均值为 −0.388，12 批中 11 批为负，新增梯度范数平均为原梯度的 0.497 倍。直接考察 H2 首次速度这个中间张量，两者梯度余弦均值为 +0.288，12 批均为正。共享参数上的梯度存在竞争；这些测量位于梯度裁剪及 AdamW 之前，仅对应已选批次和冻结权重。[梯度复核](/root/autodl-tmp/model/g48_h2_source_supervision/audit/gradient_balance.json)
+用两组冻结权重分别重放同一批次，另外计算原损失梯度与加权新增损失梯度。在 G48 最终权重上，两者对全部可训练参数的梯度余弦均值为 −0.388，12 批中 11 批为负，新增梯度范数平均为原梯度的 0.497 倍。直接考察 H2 首次速度这个中间张量，两者梯度余弦均值为 +0.288，12 批均为正。共享参数上的梯度存在竞争；这些测量位于梯度裁剪及 AdamW 之前，仅对应已选批次和冻结权重。梯度复核（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/audit/gradient_balance.json`）
 
 ## 两条开发轨迹上的自由预测
 
@@ -36,9 +36,9 @@ H1 预测回填至 H2，切断跨 FIFO 的梯度。新增监督直接复用 H2 �
 | Re=50 万 | H45 | 1.6784 | 1.6621 | 0.0719 | 168.82 | 171.98 | 18.58 |
 | Re=50 万 | H100 | 3.2548 | 3.1491 | 0.1907 | 271.18 | 275.24 | 45.64 |
 
-Re=50 万三个起点的 H100 速度误差分别下降 0.1058、0.1057、0.1058 m/s，压力误差分别上升 3.99、4.18、4.00 Pa。原验收要求百步压力低于阻尼外推的 40.99 Pa，尾流相位至少 2/3 个起点在 ±45° 内，且 Re=4 万百步侧壁法向速度误差不高于 0.04962 m/s。G48 的尾流有 3/3 可辨、1/3 对齐，与 G45 相同；Re=4 万侧壁误差由 0.2350 降至 0.2321 m/s。**三项门槛均未通过，G48 保留为实验检查点。** [开发评分与基线](/root/autodl-tmp/model/g48_h2_source_supervision/eval/verification.json) · [尾流逐起点相位](/root/autodl-tmp/model/g48_h2_source_supervision/phase/B_source.json)
+Re=50 万三个起点的 H100 速度误差分别下降 0.1058、0.1057、0.1058 m/s，压力误差分别上升 3.99、4.18、4.00 Pa。原验收要求百步压力低于阻尼外推的 40.99 Pa，尾流相位至少 2/3 个起点在 ±45° 内，且 Re=4 万百步侧壁法向速度误差不高于 0.04962 m/s。G48 的尾流有 3/3 可辨、1/3 对齐，与 G45 相同；Re=4 万侧壁误差由 0.2350 降至 0.2321 m/s。**三项门槛均未通过，G48 保留为实验检查点。** 开发评分与基线（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/eval/verification.json`） · 尾流逐起点相位（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/phase/B_source.json`）
 
-![训练窗口、开发轨迹的起点方向和两个物理量的预测误差](/root/autodl-tmp/model/g48_h2_source_supervision/audit/source_supervision.png)
+训练窗口、开发轨迹的起点方向和两个物理量的预测误差（归档路径：`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/audit/source_supervision.png`）
 
 ## 训练变化能否延续到开发集
 
@@ -50,8 +50,8 @@ Re=50 万三个起点的 H100 速度误差分别下降 0.1058、0.1057、0.1058 
 | H45 | −0.622 | −0.405 | 0.95522 | 0.67526 |
 | H100 | −0.714 | −0.574 | 3.44621 | 2.62189 |
 
-Re=50 万百步时，预测背景速度尺度相对误差由 +0.93% 变为 +1.03%。去掉背景尺度后，解码速度波动幅值由真实 CFD 的 8.30 倍降至 8.01 倍，与真场的空间余弦为 0.0102 和 0.0098。潜场 MSE 的下降并没有恢复尾流空间结构。[双模型独立回放与逐项核验](/root/autodl-tmp/model/g48_h2_source_supervision/audit/comparison.json)
+Re=50 万百步时，预测背景速度尺度相对误差由 +0.93% 变为 +1.03%。去掉背景尺度后，解码速度波动幅值由真实 CFD 的 8.30 倍降至 8.01 倍，与真场的空间余弦为 0.0102 和 0.0098。潜场 MSE 的下降并没有恢复尾流空间结构。双模型独立回放与逐项核验（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/audit/comparison.json`）
 
 **下一项应单独检验历史恢复分量。** 可在相同噪声和同一目标上，配对比较用预测 H1 与真实 H1 起报时的 H2 速度差，检验它能否抵消继承的潜场误差，再决定是否把这个差值引入训练。用开发集历史恢复投影、H45/H100 物理误差和原有三项门槛判断收益。这一轮只测了一个权重和一个训练种子；每个开发工况的三个起点来自同一条轨迹且时间窗重叠。Re=10 万继续预留作一次性盲测。
 
-[候选检查点](/root/autodl-tmp/model/g48_h2_source_supervision/train/B_source/update540/forecaster.pt) · [训练方向测量](../scripts/check_g48_directions.py) · [自由预测评分](../scripts/evaluate_g48_source_supervision.py) · [端点回放](../scripts/check_g48_development_feedback.py) · [验证脚本](../scripts/verify_g48_comparison.py) · [40 项回归测试](/root/autodl-tmp/model/g48_h2_source_supervision/audit/regression.log)
+候选检查点（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/train/B_source/update540/forecaster.pt`） · [训练方向测量](../scripts/check_g48_directions.py) · [自由预测评分](../scripts/evaluate_g48_source_supervision.py) · [端点回放](../scripts/check_g48_development_feedback.py) · [验证脚本](../scripts/verify_g48_comparison.py) · 40 项回归测试（`$FLOW3D_ARCHIVE_ROOT/g48_h2_source_supervision/audit/regression.log`）

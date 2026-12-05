@@ -1,4 +1,9 @@
 """Compare five V1.3.2 inference methods from four observed SI frames through all ten SI outputs."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import fcntl
 import os
@@ -9,18 +14,18 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from check_candidate_development import DEVICE, DEV_CASES, HISTORY, STARTS, authenticated
-from evaluate_g21_stage2 import tensor_digest
-from evaluate_matched_stage1 import load_arm
+from scripts.check_candidate_development import DEVICE, DEV_CASES, HISTORY, STARTS, authenticated
+from scripts.evaluate_g21_stage2 import tensor_digest
+from scripts.evaluate_matched_stage1 import load_arm
 from flow3d.cli import forecast as inference
 from flow3d.cli.predict_from_history import encode_history
 from flow3d.metrics.rollout import score_forecast_frame_si
 from flow3d.models.clip_text import CLIP_SHA256
 from flow3d.models import flow_matching
 from flow3d.training.forecast import delta_z_rollout
-from prepare_g21_sequences import CACHE_DIGEST, CODEC_DIGEST
+from scripts.prepare_g21_sequences import CACHE_DIGEST, CODEC_DIGEST
 from stage1.io.checkpoint import sha256_file
-from train_g22_mode_res import DIAGRAM, DIAGRAM_SHA, read, register, verify_arm
+from scripts.train_g22_mode_res import DIAGRAM, DIAGRAM_SHA, read, register, verify_arm
 
 
 H = 10
@@ -261,7 +266,7 @@ def validate_measurements(methods):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare","run"))
-    parser.add_argument("--archive-root",type=Path,default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root",type=Path,default=Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     args = parser.parse_args()
     root = args.archive_root.resolve()
     folder = root/"g24_inference_budget"

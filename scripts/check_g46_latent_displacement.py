@@ -1,15 +1,21 @@
 """Compare paired H10-to-H45 latent displacements with the two encoded CFD endpoints."""
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 import yaml
 
-from evaluate_g43_rollout import DEFAULT, DEVICE, PROJECT, encode_history, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import DEFAULT, DEVICE, PROJECT, encode_history, read, save
 from flow3d.data.adapters import _grid_spacing
-from score_g43_ensemble import digest, field, load_codec
-from stage1.io.checkpoint import sha256_file
+from scripts.score_g43_ensemble import digest, field, load_codec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
 DESIGN = PROJECT / "configs/flow3d/g46_latent_amplification.yaml"
 
@@ -73,7 +79,7 @@ def endpoint_projection(codec, packet, lead, geometry, spacing, mask, truth, tar
 @torch.inference_mode()
 def run():
     design = yaml.safe_load(DESIGN.read_bytes())
-    root = Path(design["archive"])
+    root = resolve_repo_path(design["archive"])
     base = yaml.safe_load(DEFAULT.read_bytes())
     cases = design["development"]["histories"]
     assert cases == base["development"]["origins"]
@@ -87,12 +93,15 @@ def run():
     torch.backends.cudnn.benchmark = flags["cudnn_benchmark"]
     torch.backends.cudnn.deterministic = flags["cudnn_deterministic"]
     codec = load_codec(base).eval().requires_grad_(False)
-    contract = torch.load(base["sources"]["codec"]["path"], map_location="cpu", mmap=True, weights_only=False)["contract"]
+    codec_path = resolve_repo_path(base["sources"]["codec"]["path"])
+    contract = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=base["sources"]["codec"]["sha256"]
+    )["contract"]
     lo, hi = design["latent_displacement"]["interval"]
     rows = []
     means = {}
     for case, issues in cases.items():
-        data = Path(base["sources"]["re3m_full_h5"]["path"]).with_name(f"{case}_wm_full_trajectory.h5")
+        data = resolve_repo_path(base["sources"]["re3m_full_h5"]["path"]).with_name(f"{case}_wm_full_trajectory.h5")
         with h5py.File(data) as h5:
             diameter = float(h5.attrs["cylinder_diameter_m"])
             spacing = (np.asarray(_grid_spacing(h5, h5["flow_fields"].shape, diameter)) / diameter).tolist()

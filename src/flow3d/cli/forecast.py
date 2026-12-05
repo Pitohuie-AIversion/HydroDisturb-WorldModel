@@ -14,7 +14,14 @@ import numpy as np
 import torch
 
 from flow3d.contracts import condition_cadence
-from flow3d.data.latent_cache import export_latent_cache, load_evaluation_cache, load_latent_cache
+from flow3d.data.adapters import load_world_model_h5_trajectory
+from flow3d.data.latent_cache import (
+    _model_from_payload,
+    export_latent_cache,
+    load_evaluation_cache,
+    load_latent_cache,
+)
+from flow3d.data.normalization import SI_NORMALIZER_VERSION
 from flow3d.metrics.rollout import aggregate_cross_re_rollout, score_rollout_frame_si
 from flow3d.models.dynamics import validate_increment_factor
 from flow3d.physics.readout import apply_decode_residual_anchoring, compute_decode_residual
@@ -27,6 +34,7 @@ from flow3d.training.forecast import (
     save_forecaster,
     train_forecaster,
 )
+from stage1.io.checkpoint import CheckpointIntegrityError, CheckpointManager, sha256_json
 from stage1.io.manifest import sha256_file
 
 
@@ -380,14 +388,211 @@ def forecast_fm_window(model, decoder, segment, origin, history, horizon, device
     return fields
 
 
+_STAGE2_INDEX_FORMAT = "flow3d.stage2.latents.v1"
+
+
+def _is_sha256_hex(value) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _resolve_manifest_ref(manifest_dir: Path, raw_ref: str) -> Path:
+    ref = Path(raw_ref)
+    resolved = (ref if ref.is_absolute() else manifest_dir / ref).resolve()
+    if not ref.is_absolute() and not resolved.is_relative_to(manifest_dir):
+        raise CheckpointIntegrityError(f"manifest path escapes cache directory: {raw_ref}")
+    return resolved
+
+
+class _Stage2LatentCache:
+    """Verified read-only adapter for Stage 2 full-trajectory caches."""
+
+    def __init__(self, checkpoint_path: Path, checkpoint_sha256: str, contract: dict, entries: list[dict], *, source_dir=None):
+        self.checkpoint_path = checkpoint_path
+        self.checkpoint_sha256 = checkpoint_sha256
+        self.contract = contract
+        self._entries = entries
+        self._source_dir = Path(source_dir).resolve() if source_dir is not None else None
+
+    def load_model(self, device="cpu"):
+        payload = CheckpointManager(self.checkpoint_path.parent).verify_checkpoint(
+            self.checkpoint_path, self.checkpoint_sha256, self.contract
+        )
+        return _model_from_payload(payload, device)
+
+    def sequences(self, split=None):
+        for entry in self._entries:
+            seg = entry["segment"]
+            if split is not None and seg.get("split", "train") != split:
+                continue
+            z_path = entry["z_path"]
+            b_path = entry["b_path"]
+            geom_path = entry["geometry_path"]
+            if z_path.suffix == ".npz":
+                with np.load(z_path, allow_pickle=False) as archive:
+                    z_clean = archive["z_clean"]
+                    b = archive["b"]
+                    geometry = archive["geometry"]
+            else:
+                z_clean = np.load(z_path, allow_pickle=False)
+                b = np.load(b_path, allow_pickle=False)
+                geometry = np.load(geom_path, allow_pickle=False)
+            steps = seg["step_indices"]
+            expected_z = (len(steps), *self.contract["latent_shape"])
+            expected_b = (len(steps), 6)
+            expected_g = (2, *self.contract["spatial_shape_zyx"])
+            for name, arr, shape in (("z_clean", z_clean, expected_z), ("b", b, expected_b), ("geometry", geometry, expected_g)):
+                if arr.shape != shape or arr.dtype != np.float32 or not np.isfinite(arr).all():
+                    raise CheckpointIntegrityError(f"invalid Stage 2 cached {name} in {z_path}")
+            yield {
+                **seg,
+                "z_clean": z_clean,
+                "b": b,
+                "geometry": geometry,
+                "ancestor_id": seg.get("ancestor_id", seg["trajectory_id"]),
+                "_source_sha256": entry.get("source_sha256"),
+                "_source_path": seg.get("source_path"),
+            }
+
+    def targets_si(self, sequence, dataset_dir, frame_indices=None):
+        directory = Path(dataset_dir)
+        source_name = Path(sequence["_source_path"]).name if sequence.get("_source_path") else f"{sequence['trajectory_id']}.h5"
+        source = directory / source_name
+        expected_sha = sequence.get("_source_sha256") or sequence.get("full_file_sha256")
+        if not _is_sha256_hex(expected_sha) or sha256_file(source) != expected_sha:
+            raise CheckpointIntegrityError(f"Stage 2 CFD source mismatch: {source}")
+        batch, _ = load_world_model_h5_trajectory(source, normalize=False)
+        indices = list(range(len(sequence["step_indices"]))) if frame_indices is None else list(frame_indices)
+        return batch.field[0, np.asarray(indices, dtype=np.intp)]
+
+
+def _verify_stage2_contract(payload: dict, *, expected_original_sha256: str | None = None) -> dict:
+    contract = payload.get("contract")
+    if not isinstance(contract, dict) or payload.get("contract_sha256") != sha256_json(contract):
+        raise CheckpointIntegrityError("Stage 2 codec contract hash mismatch")
+    if (
+        contract.get("latent_layout") != "B,T,C,Z,Y,X"
+        or contract.get("normalizer_version") != SI_NORMALIZER_VERSION
+        or not _is_sha256_hex(contract.get("dataset_manifest_sha256"))
+    ):
+        raise CheckpointIntegrityError("Stage 2 codec contract is incompatible with SI prediction")
+    if expected_original_sha256 is not None and contract.get("original_checkpoint_sha256") != expected_original_sha256:
+        raise CheckpointIntegrityError("Stage 2 codec trained_checkpoint_sha256 mismatch")
+    return contract
+
+
+def _load_stage2_manifest_cache(manifest_path: Path, data: dict, *, source_dir=None) -> _Stage2LatentCache:
+    manifest_dir = manifest_path.resolve().parent
+    codec_sha = data.get("codec_sha256")
+    if not isinstance(data.get("codec_path"), str) or not _is_sha256_hex(codec_sha):
+        raise CheckpointIntegrityError("invalid Stage 2 codec manifest")
+    codec_path = _resolve_manifest_ref(manifest_dir, data["codec_path"])
+    payload = CheckpointManager(codec_path.parent).verify_checkpoint(codec_path, codec_sha)
+    contract = _verify_stage2_contract(payload, expected_original_sha256=data.get("trained_checkpoint_sha256"))
+    seg_path = _resolve_manifest_ref(manifest_dir, data["segments_path"])
+    if sha256_file(seg_path) != data["segments_sha256"]:
+        raise CheckpointIntegrityError("Stage 2 segments.json hash mismatch")
+    segments = json.loads(seg_path.read_text(encoding="utf-8"))
+    files = data["files"]
+    if not isinstance(segments, list) or not isinstance(files, list) or len(segments) != len(files):
+        raise CheckpointIntegrityError("Stage 2 segments and file entries do not match")
+    entries = []
+    for seg, row in zip(segments, files, strict=True):
+        if row.get("codec") != codec_sha:
+            raise CheckpointIntegrityError("Stage 2 cached file codec hash mismatch")
+        z_path = _resolve_manifest_ref(manifest_dir, row["z"])
+        b_path = _resolve_manifest_ref(manifest_dir, row["b"])
+        geom_path = _resolve_manifest_ref(manifest_dir, row["geometry"])
+        for file_path, digest_key in ((z_path, "sha256"), (b_path, "b_sha256"), (geom_path, "geometry_sha256")):
+            if sha256_file(file_path) != row[digest_key]:
+                raise CheckpointIntegrityError(f"changed Stage 2 cache file: {file_path}")
+        entries.append(
+            {
+                "segment": seg,
+                "z_path": z_path,
+                "b_path": b_path,
+                "geometry_path": geom_path,
+                "source_sha256": row.get("source_sha256"),
+            }
+        )
+    return _Stage2LatentCache(codec_path, codec_sha, contract, entries, source_dir=source_dir)
+
+
+def _load_stage2_v2_cache(manifest_path: Path, *, source_dir=None) -> _Stage2LatentCache:
+    manifest_dir = manifest_path.resolve().parent
+    manager = CheckpointManager(manifest_dir)
+    verified = manager.verify_frozen_manifest(manifest_path)
+    codec_path = Path(verified["checkpoint_path"])
+    codec_sha = verified["checkpoint_sha256"]
+    payload = manager.verify_checkpoint(codec_path, codec_sha)
+    contract = _verify_stage2_contract(payload)
+    index = json.loads(Path(verified["cache_index_path"]).read_text(encoding="utf-8"))
+    if index.get("format") != _STAGE2_INDEX_FORMAT:
+        raise CheckpointIntegrityError("unexpected Stage 2 v2 cache index format")
+    if "segments" in index:
+        segments = index["segments"]
+    elif isinstance(index.get("segments_path"), str) and isinstance(index.get("segments_sha256"), str):
+        seg_path = _resolve_manifest_ref(manifest_dir, index["segments_path"])
+        if sha256_file(seg_path) != index["segments_sha256"]:
+            raise CheckpointIntegrityError("Stage 2 v2 index segments.json hash mismatch")
+        segments = json.loads(seg_path.read_text(encoding="utf-8"))
+    else:
+        raise CheckpointIntegrityError("Stage 2 v2 index is missing segment metadata")
+    shard_paths = [Path(p) for p in verified["shard_paths"]]
+    if len(segments) != len(shard_paths):
+        raise CheckpointIntegrityError("Stage 2 v2 index segments and shards count mismatch")
+    entries = []
+    for seg, z_path in zip(segments, shard_paths, strict=True):
+        if z_path.suffix == ".npz":
+            b_path = geom_path = z_path
+        else:
+            b_path = z_path.with_name(seg.get("b_file", "background.npy"))
+            geom_path = z_path.with_name(seg.get("geometry_file", "geometry.npy"))
+            if isinstance(seg.get("b_sha256"), str) and sha256_file(b_path) != seg["b_sha256"]:
+                raise CheckpointIntegrityError(f"changed Stage 2 background file: {b_path}")
+            if isinstance(seg.get("geometry_sha256"), str) and sha256_file(geom_path) != seg["geometry_sha256"]:
+                raise CheckpointIntegrityError(f"changed Stage 2 geometry file: {geom_path}")
+        entries.append(
+            {
+                "segment": seg,
+                "z_path": z_path,
+                "b_path": b_path,
+                "geometry_path": geom_path,
+                "source_sha256": seg.get("full_file_sha256") or seg.get("source_sha256"),
+            }
+        )
+    return _Stage2LatentCache(codec_path, codec_sha, contract, entries, source_dir=source_dir)
+
+
+def _load_predict_cache(cache_manifest: Path, heldout_cache_manifest: Path | None, *, source_dir=None):
+    if heldout_cache_manifest:
+        return load_evaluation_cache(heldout_cache_manifest, cache_manifest, source_dir=source_dir)
+    raw = None
+    manifest_file = Path(cache_manifest)
+    if manifest_file.is_file():
+        try:
+            raw = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = None
+    if isinstance(raw, dict) and {"codec_path", "codec_sha256", "segments_path", "segments_sha256", "files"} <= raw.keys():
+        return _load_stage2_manifest_cache(manifest_file, raw, source_dir=source_dir)
+    if isinstance(raw, dict) and raw.get("manifest_version") == 2 and isinstance(raw.get("cache_index"), str):
+        manifest_dir = manifest_file.resolve().parent
+        index_path = (manifest_dir / raw["cache_index"]).resolve()
+        if index_path.is_relative_to(manifest_dir) and index_path.is_file():
+            try:
+                index = json.loads(index_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                index = None
+            if isinstance(index, dict) and index.get("format") == _STAGE2_INDEX_FORMAT:
+                return _load_stage2_v2_cache(manifest_file, source_dir=source_dir)
+    return load_latent_cache(cache_manifest, source_dir=source_dir)
+
+
 def predict(args, device):
     gamma = _validate_anchor_gamma(getattr(args, "anchor_residual_gamma", None))
     if gamma is not None and getattr(args, "dataset_dir", None) is None:
         raise ValueError("--anchor-residual-gamma requires --dataset-dir")
-    if args.heldout_cache_manifest:
-        cache = load_evaluation_cache(args.heldout_cache_manifest, args.cache_manifest, source_dir=args.dataset_dir)
-    else:
-        cache = load_latent_cache(args.cache_manifest, source_dir=args.dataset_dir)
+    cache = _load_predict_cache(args.cache_manifest, args.heldout_cache_manifest, source_dir=args.dataset_dir)
     if args.flow_matching:
         from flow3d.training.flow_matching import load_flow_matching
 
@@ -398,6 +603,12 @@ def predict(args, device):
         options = mode_res_prediction_options(model, args.increment_factor)
     if metadata["cache_manifest_sha256"] != sha256_file(args.cache_manifest):
         raise ValueError("forecaster belongs to a different frozen latent cache")
+    if (
+        metadata.get("codec_sha256") is not None
+        and getattr(cache, "checkpoint_sha256", None) is not None
+        and metadata["codec_sha256"] != cache.checkpoint_sha256
+    ):
+        raise ValueError("forecaster codec_sha256 does not match frozen cache encoder")
     decoder = cache.load_model(device)
     history = metadata["history_length"]
     for segment in cache.sequences(args.split):

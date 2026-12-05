@@ -3,18 +3,24 @@
 import argparse
 import json
 import os
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
 import torch
 import yaml
-from check_g43_rollout_design import PROJECT, check_sources, read
-from train_g43_rollout import TrainingInputs, verified_checkpoint
-from train_g44_feedback import ARCHIVE, BASE_CONFIG, train
-from verify_candidate_resume import model_state_sha256
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import PROJECT, check_sources, read
+from scripts.train_g43_rollout import TrainingInputs, verified_checkpoint
+from scripts.train_g44_feedback import ARCHIVE, BASE_CONFIG, train
+from scripts.verify_candidate_resume import model_state_sha256
 
 from flow3d.data.latent_cache import _model_from_payload
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
 ARM = "B_stop_sigma"
 OUT = ARCHIVE / "g45_velocity_scale_gradient"
@@ -48,6 +54,9 @@ class TerminalCodec:
 
     def state_dict(self):
         return self.codec.state_dict()
+
+    def __getattr__(self, name):
+        return getattr(self.codec, name)
 
 
 def write_json(path, data):
@@ -281,10 +290,10 @@ def main(root):
     torch.backends.cudnn.benchmark = flags["cudnn_benchmark"]
     torch.backends.cudnn.deterministic = flags["cudnn_deterministic"]
     torch.set_num_threads(cfg["fine_tuning"]["cpu_threads"])
-    codec = _model_from_payload(
-        torch.load(paths["codec"], map_location="cpu", weights_only=False, mmap=True),
-        "cuda",
+    codec_payload = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
     )
+    codec = _model_from_payload(codec_payload, "cuda")
     codec.head.p_proj.load_state_dict(
         torch.load(paths["pressure_head"], weights_only=True)
     )

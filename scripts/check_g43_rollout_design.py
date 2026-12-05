@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
@@ -11,8 +12,13 @@ import h5py
 import numpy as np
 import torch
 import yaml
-from train_g21_stage2 import endpoint_loss
-from verify_candidate_resume import model_state_sha256
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.train_g21_stage2 import endpoint_loss
+from scripts.verify_candidate_resume import model_state_sha256
 
 from flow3d.data.adapters import _grid_spacing
 from flow3d.data.latent_cache import _model_from_payload
@@ -23,9 +29,9 @@ from flow3d.data.schema import (
 )
 from flow3d.training.flow_matching import load_flow_matching
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = _PROJECT_ROOT
 BATCH = (
     340  # Original 1-based batch containing both training ancestors and four admissible future frames.
 )
@@ -37,6 +43,24 @@ def read(path):
 
 def digest(array):
     return sha256(np.ascontiguousarray(array).view(np.uint8)).hexdigest()
+
+
+def resolve_repo_path(raw_path: str | Path) -> Path:
+    path = Path(raw_path)
+    if path.is_absolute():
+        return path
+    posix = path.as_posix()
+    archive_root = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model"))
+    data_root = Path(os.environ.get("FLOW3D_DATASET_DIR", PROJECT / "datasets/world_model"))
+    if posix == "artifacts/model":
+        return archive_root
+    if posix.startswith("artifacts/model/"):
+        return archive_root / posix.removeprefix("artifacts/model/")
+    if posix == "datasets/world_model":
+        return data_root
+    if posix.startswith("datasets/world_model/"):
+        return data_root / posix.removeprefix("datasets/world_model/")
+    return PROJECT / path
 
 
 def check_sources(cfg):
@@ -52,7 +76,7 @@ def check_sources(cfg):
         "re3m_full_h5",
         "re300k_attributes_h5",
     )
-    paths = {k: Path(cfg["sources"][k]["path"]) for k in required}
+    paths = {k: resolve_repo_path(cfg["sources"][k]["path"]) for k in required}
     for k, path in paths.items():
         actual = sha256_file(path)
         if actual != cfg["sources"][k]["sha256"]:
@@ -225,9 +249,10 @@ def run(cfg_path):
     )
     model_hash = model_state_sha256(dict(model.named_parameters()))
     assert model_hash == history["final_parameter_sha256"]
-    codec = _model_from_payload(
-        torch.load(paths["codec"], map_location="cpu", mmap=True, weights_only=False), device
+    codec_payload = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
     )
+    codec = _model_from_payload(codec_payload, device)
     pressure = torch.load(paths["pressure_head"], map_location="cpu", weights_only=True)
     codec.head.p_proj.load_state_dict(pressure, strict=True)
     codec_state = model_state_sha256(codec.state_dict())
@@ -421,9 +446,8 @@ def run(cfg_path):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, default=PROJECT / "configs/flow3d/g43_rollout_design.yaml")
-    p.add_argument(
-        "--output", type=Path, default=Path("/root/autodl-tmp/model/g43_rollout_design/preflight.json")
-    )
+    default_output = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model")) / "g43_rollout_design/preflight.json"
+    p.add_argument("--output", type=Path, default=default_output)
     args = p.parse_args()
     result = run(args.config.resolve())
     args.output.parent.mkdir(parents=True, exist_ok=True)

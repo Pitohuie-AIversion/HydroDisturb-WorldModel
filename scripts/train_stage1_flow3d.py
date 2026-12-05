@@ -290,9 +290,10 @@ def main() -> None:
     learning_rate = float(train_cfg.get("learning_rate", 2e-4))
     eval_interval = int(train_cfg.get("eval_interval", 5))
     save_interval = int(train_cfg.get("save_interval", 10))
-    schedule = train_cfg.get("scheduler", "cosine")
-    if schedule not in {"warmup_plateau", "cosine"}:
-        raise ValueError(f"Unknown training scheduler: {schedule}")
+    raw_schedule = train_cfg.get("scheduler", "cosine")
+    schedule = "none" if raw_schedule is None else str(raw_schedule).strip().lower()
+    if schedule not in {"warmup_plateau", "cosine", "constant", "none"}:
+        raise ValueError(f"Unknown training scheduler: {raw_schedule}")
     if min(epochs, eval_interval, save_interval, learning_rate) <= 0:
         raise ValueError("Epoch budget, intervals, and learning rate must be positive")
     if schedule == "warmup_plateau" and eval_interval != 1:

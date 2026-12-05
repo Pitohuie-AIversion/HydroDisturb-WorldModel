@@ -1,4 +1,9 @@
 """Run the V1.3.2 one-step versus detached two-step Mode-Res comparison."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import fcntl
 import json
@@ -18,9 +23,9 @@ from flow3d.models import conditions, dynamics
 from flow3d.training import dynamics as conditioned
 from flow3d.training.dynamics import ConditionedForecaster
 from flow3d.training.forecast import _sequence, load_forecaster, save_forecaster
-from prepare_g21_sequences import CACHE_DIGEST, CODEC_DIGEST, INDEX_DIGEST, STAGE1_DIGEST
+from scripts.prepare_g21_sequences import CACHE_DIGEST, CODEC_DIGEST, INDEX_DIGEST, STAGE1_DIGEST
 from stage1.io.checkpoint import sha256_file, sha256_json
-from verify_candidate_resume import model_state_sha256
+from scripts.verify_candidate_resume import model_state_sha256
 
 
 ARMS = {"one_step": 1, "detached_two_step": 2}
@@ -232,7 +237,7 @@ def forecast(model, history, device):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "train", "score", "verify"))
-    parser.add_argument("--archive-root", type=Path, default=Path("/root/autodl-tmp/model"))
+    parser.add_argument("--archive-root", type=Path, default=Path(__import__("os").environ.get("FLOW3D_ARCHIVE_ROOT", Path(__file__).resolve().parents[1] / "artifacts/model")))
     parser.add_argument("--arm", choices=tuple(ARMS), help="train or verify a single arm")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args(argv)
@@ -265,7 +270,7 @@ def main(argv=None):
         if len({s["initial_state_sha256"] for s in summaries.values()}) != 1:
             raise ValueError("initializations differ")
         if args.action == "score":
-            from evaluate_frozen_development_arms import evaluate_arms
+            from scripts.evaluate_frozen_development_arms import evaluate_arms
             result = evaluate_arms(root, methods)
             result["study_sha256"] = sha256_file(run / "study_design.json")
             result["training"] = summaries

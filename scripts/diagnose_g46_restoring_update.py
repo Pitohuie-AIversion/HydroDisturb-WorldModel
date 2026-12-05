@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -9,12 +10,17 @@ import h5py
 import numpy as np
 import torch
 
-from diagnose_g46_history import LEADS, ORIGINS, step
-from evaluate_g43_rollout import DEVICE, average_dict, digest, encode_history, frame, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.diagnose_g46_history import LEADS, ORIGINS, step
+from scripts.evaluate_g43_rollout import DEVICE, average_dict, digest, encode_history, frame, read, save
 from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import load_codec
-from stage1.io.checkpoint import sha256_file
-from trace_g46_native import ARCHIVE, ARM, CHECKPOINT_SHA, G45, SEEDS, case_geometry
+from scripts.score_g43_ensemble import load_codec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+from scripts.trace_g46_native import ARCHIVE, ARM, CHECKPOINT_SHA, G45, SEEDS, case_geometry
 
 OUT = ARCHIVE / "g46_latent_amplification/restore"
 
@@ -125,11 +131,14 @@ def run():
     assert meta["optimizer_updates"] == 540 and meta["codec_sha256"] == cfg["sources"]["codec"]["sha256"]
     assert model.ode_steps == 4 and model.source_sigma == .05 and model.candidate_conditions
     codec = load_codec(cfg).eval().requires_grad_(False)
-    contract = torch.load(cfg["sources"]["codec"]["path"], map_location="cpu", mmap=True, weights_only=False)["contract"]
+    codec_path = resolve_repo_path(cfg["sources"]["codec"]["path"])
+    contract = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )["contract"]
     cases, receipts = {}, []
     for case, issues in ORIGINS.items():
         geom, binding = case_geometry(case)
-        path = Path(cfg["sources"]["re3m_full_h5"]["path"]).with_name(case + "_wm_full_trajectory.h5")
+        path = resolve_repo_path(cfg["sources"]["re3m_full_h5"]["path"]).with_name(case + "_wm_full_trajectory.h5")
         rows = []
         with h5py.File(path) as h5:
             for issue in issues:

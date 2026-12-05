@@ -1,4 +1,9 @@
 """Compare extended Re200k Stage 1 time coverage against the three matched tail-only codecs."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 from collections import Counter
 import fcntl
@@ -7,16 +12,16 @@ from pathlib import Path
 
 import torch
 
-from g27_stage1_training import ARM, PREFIX, configuration, protocol, schedule, train
+from scripts.g27_stage1_training import ARM, PREFIX, configuration, protocol, schedule, train
 from flow3d.training.artifact import build_stage1_contract
-from run_architecture_probe_pipeline import DEV_CASES, read, write
-from run_g25_stage1_seed_repeats import (G17, G17_RESULT, G25, REPO, SEEDS, YieldToG21, arm_path,
+from scripts.run_architecture_probe_pipeline import DEV_CASES, read, write
+from scripts.run_g25_stage1_seed_repeats import (G17, G17_RESULT, G25, REPO, SEEDS, YieldToG21, arm_path,
     check, launch, raw_sources, verify_development, verify_weights)
-from run_matched_architecture import METRICS
+from scripts.run_matched_architecture import METRICS
 from stage1.io.checkpoint import sha256_file, sha256_json
-from train_g22_mode_res import register
-from train_matched_stage1 import initial_model
-from verify_matched_head_budget import expected_frame_orders, verify_fm, verify_stage1_weights
+from scripts.train_g22_mode_res import register
+from scripts.train_matched_stage1 import initial_model
+from scripts.verify_matched_head_budget import expected_frame_orders, verify_fm, verify_stage1_weights
 
 G27 = 'g27_stage1_temporal_coverage'
 G25_STUDY = 'de57f25328385dc03f8c3aed1bdc1e35ba4992396196b1330b36a145c9e6e021'
@@ -237,7 +242,7 @@ def execute(root,run,study,fd):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=('prepare','run','stage1'))
-    p.add_argument('--archive-root',type=Path,default=Path('/root/autodl-tmp/model'))
+    p.add_argument('--archive-root',type=Path,default=Path(__import__('os').environ.get('FLOW3D_ARCHIVE_ROOT', Path(__file__).resolve().parents[1] / 'artifacts/model')))
     p.add_argument('--seed',type=int,choices=SEEDS)
     args=p.parse_args(argv)
     torch.set_num_threads(2)

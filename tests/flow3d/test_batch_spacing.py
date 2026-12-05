@@ -76,8 +76,9 @@ def test_train_and_evaluate_use_the_same_physical_grid(tmp_path, grid, overrides
     model.used_spacing = None
     result = trainer.evaluate([batch])
     assert model.used_spacing == pytest.approx(star)
-    # u increases by one velocity unit per x cell. Only the 3×3×3 interior has a full stencil.
-    assert result.div_rms_phys_s_inv == pytest.approx(np.sqrt(27 / 125) / metres[2], rel=1e-6)
+    # u increases by one velocity unit per x cell. Only the 3×3×3 interior has a full stencil,
+    # so div_rms_phys_s_inv averages over those 27 interior stencil cells: sqrt(27 / 27) / metres[2].
+    assert result.div_rms_phys_s_inv == pytest.approx(1.0 / metres[2], rel=1e-6)
 
 
 @pytest.mark.parametrize(("override", "message"), [

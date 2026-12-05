@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -14,8 +15,14 @@ import h5py
 import numpy as np
 import torch
 import yaml
-from evaluate_g21_stage2 import scores
-from evaluate_g26_long_rollout import inputs as archived_re500k_inputs
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g21_stage2 import scores
+from scripts.evaluate_g26_long_rollout import inputs as archived_re500k_inputs
 
 from flow3d.cli.predict_from_history import encode_history
 from flow3d.data.latent_cache import _model_from_payload
@@ -27,9 +34,9 @@ from flow3d.data.schema import (
 from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.cylinder_wall import prepare_cylinder_wall
 from flow3d.training.flow_matching import load_flow_matching
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = _PROJECT_ROOT
 DEFAULT = PROJECT / "configs/flow3d/g43_rollout_design.yaml"
 DEVICE = torch.device("cuda")
 PROBE = (1, 32, 48, 67)
@@ -89,7 +96,7 @@ def rollout(model, hz, hb, conditions, origin_time, horizon, seed):
     hook = None
     try:
         for lead in range(1, horizon + 1):
-            if lead == 3:
+            if lead == 3 and getattr(model, "history_clock_cap", None) is None:
                 hook = model.history_clock.register_forward_pre_hook(lambda _module, _args: (cap,))
             ctx = model.context(hz, hb, [conditions], [origin_time], lead)
             # G41 training used the secant, while G42/G43 deployment disables it in every Euler call.
@@ -329,10 +336,10 @@ def run(arm, config_path, folder):
     paths = {}
     for key in ("codec", "pressure_head", "forecaster", "calibrated_pressure_archive"):
         s = cfg["sources"][key]
-        paths[key] = Path(s["path"])
+        paths[key] = resolve_repo_path(s["path"])
         assert sha256_file(paths[key]) == s["sha256"]
     archive = paths["codec"].parents[3]
-    data = Path(cfg["sources"]["re3m_full_h5"]["path"]).parent
+    data = resolve_repo_path(cfg["sources"]["re3m_full_h5"]["path"]).parent
     flags = read(archive / "g30_latent_growth/context/protocol.json")["codec_precision"]
     assert torch.__version__ == flags["torch"] and torch.cuda.is_bf16_supported()
     torch.backends.cuda.matmul.allow_tf32 = flags["matmul_tf32"]
@@ -350,7 +357,9 @@ def run(arm, config_path, folder):
     assert meta["optimizer_updates"] == update and meta["codec_sha256"] == cfg["sources"]["codec"]["sha256"]
     assert receipt["checkpoint_sha256"] == sha256_file(model_path)
     model.eval().requires_grad_(False)
-    p = torch.load(paths["codec"], map_location="cpu", weights_only=False, mmap=True)
+    p = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )
     codec = _model_from_payload(p, DEVICE)
     codec.head.p_proj.load_state_dict(torch.load(paths["pressure_head"], weights_only=True, map_location="cpu"))
     ident = {
@@ -422,6 +431,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arm", choices=("parent", "A", "B", "C", "C_K2", "C_K4"))
     parser.add_argument("--config", type=Path, default=DEFAULT)
-    parser.add_argument("--folder", type=Path, default=Path("/root/autodl-tmp/model/g43_rollout_design"))
+    default_folder = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model")) / "g43_rollout_design"
+    parser.add_argument("--folder", type=Path, default=default_folder)
     args = parser.parse_args()
     run(args.arm, args.config, args.folder)

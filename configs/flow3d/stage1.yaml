@@ -80,6 +80,7 @@ loss:
   coulomb_gauge_weight: 0.01
   harmonic_laplacian_weight: 0.01
   stat_consistency_weight: 0.0
+  grid_harmonic_weight: 0.0
 
 runtime:
   num_gpus: auto

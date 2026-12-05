@@ -22,7 +22,7 @@ from flow3d.models import (
     resolve_elastic_runtime_plan,
 )
 from flow3d.physics.boundary import first_fluid_shell_mask
-from flow3d.physics.torch_operators import torch_div_h
+from flow3d.physics.torch_operators import torch_build_full_3d_stencil_mask, torch_div_h
 from flow3d.training.field_losses import grid_harmonic_loss, stat_consistency_loss, vorticity_loss
 from flow3d.training.probe import physics_probe_losses
 from stage1.io.checkpoint import CheckpointManager, CheckpointStateError
@@ -140,6 +140,15 @@ class Flow3DStage1Trainer:
 
         self.num_active_gpus = self.plan.active_gpus
         self.device_ids = self.plan.device_ids
+        self._warned_skip_readout_fallback = False
+        self._warned_validation_aux_gather = False
+        if self.skip_train_phys_readout and self.num_active_gpus >= 2:
+            logger.warning(
+                "skip_train_phys_readout=True is only applied when num_active_gpus < 2; "
+                "multi-GPU mode (num_active_gpus=%d) will fall back to running physical readout during training.",
+                self.num_active_gpus,
+            )
+            self._warned_skip_readout_fallback = True
 
         # 2. Model setup
         self.model = model.to(self.device)
@@ -322,6 +331,18 @@ class Flow3DStage1Trainer:
                 if b_stats.shape != (len(norm_field), 6) or not torch.isfinite(b_stats).all() or (b_stats[:, 4:] <= 0).any():
                     raise ValueError("expected finite training b [B,6] with positive velocity and pressure scales")
                 forward_b = None
+            elif (
+                self.skip_train_phys_readout
+                and self.num_active_gpus >= 2
+                and b_stats is not None
+                and not self._warned_skip_readout_fallback
+            ):
+                logger.warning(
+                    "skip_train_phys_readout=True is only applied when num_active_gpus < 2; "
+                    "multi-GPU mode (num_active_gpus=%d) will fall back to running physical readout during training.",
+                    self.num_active_gpus,
+                )
+                self._warned_skip_readout_fallback = True
             out = self._forward_model(norm_field, geometry, forward_b, spacing_star)
             pred_norm = out["norm_fields"]
             fluid_mask = geometry[:, 0:1] > 0.5
@@ -420,13 +441,19 @@ class Flow3DStage1Trainer:
         phys_sq = torch.zeros_like(norm_sq)
         fluid_count = torch.zeros((), dtype=torch.long, device=self.device)
         phys_count = torch.zeros_like(fluid_count)
+        div_count = torch.zeros_like(fluid_count)
         shell_count = torch.zeros_like(fluid_count)
+        norm_shell_count = torch.zeros_like(fluid_count)
         shell_sq = norm_sq.new_zeros(())
+        norm_shell_sq = norm_sq.new_zeros(())
         div_sq = norm_sq.new_zeros(())
         solid_max = norm_sq.new_zeros(())
+        has_phys_output = False
         probe_sums = norm_sq.new_zeros(2)
         probe_frames = 0
         field_sums = {name: norm_sq.new_zeros(()) for name, weight in self.field_weights.items() if weight}
+        aux_sums: dict[str, torch.Tensor] = {}
+        aux_frames: dict[str, int] = {}
         eval_frames = 0
         amp = self.use_amp and self.amp_torch_dtype is not None
         with torch.no_grad():
@@ -438,7 +465,8 @@ class Flow3DStage1Trainer:
                 with torch.amp.autocast("cuda", dtype=self.amp_torch_dtype, enabled=amp):
                     out = self._forward_model(norm_field, geometry, b_stats, spacing_star, eval_model)
                 fluid = geometry[:, :1] > 0.5
-                losses = self._field_losses(out["norm_fields"], norm_field, fluid, b_stats, spacing_star)
+                pred_norm = out["norm_fields"].float()
+                losses = self._field_losses(pred_norm, norm_field, fluid, b_stats, spacing_star)
                 for name, loss in losses.items():
                     field_sums[name] += loss.double() * len(norm_field)
                 eval_frames += len(norm_field)
@@ -449,22 +477,66 @@ class Flow3DStage1Trainer:
                 count = fluid.sum()
                 fluid_count += count
                 dims = (0, 2, 3, 4)
-                error_sq = (out["norm_fields"].float() - norm_field).square()
-                norm_sq += (error_sq * fluid).sum(dims, dtype=torch.float64)
-                if out["phys_fields"] is None:
+                norm_error_sq = (pred_norm - norm_field).square()
+                norm_sq += (norm_error_sq * fluid).sum(dims, dtype=torch.float64)
+
+                head_aux = out.get("head_aux")
+                if head_aux is None:
+                    if (
+                        self.gather_trainer_outputs_only
+                        and self.num_active_gpus >= 2
+                        and (self.w_div > 0 or self.w_coulomb > 0 or self.w_harm > 0)
+                        and not self._warned_validation_aux_gather
+                    ):
+                        logger.warning(
+                            "gather_trainer_outputs_only=True omits head_aux in multi-GPU validation; "
+                            "auxiliary head losses cannot be included in val_loss."
+                        )
+                        self._warned_validation_aux_gather = True
+                    head_aux = {}
+                for aux_key, weight in (
+                    ("div_loss", self.w_div),
+                    ("coulomb_gauge_loss", self.w_coulomb),
+                    ("harmonic_laplacian_loss", self.w_harm),
+                ):
+                    if weight > 0:
+                        aux_val = head_aux.get(aux_key)
+                        if aux_val is not None:
+                            if aux_key not in aux_sums:
+                                aux_sums[aux_key] = norm_sq.new_zeros(())
+                                aux_frames[aux_key] = 0
+                            aux_sums[aux_key] += aux_val.double() * len(norm_field)
+                            aux_frames[aux_key] += len(norm_field)
+
+                phys_raw = out.get("phys_fields")
+                phys_target = batch.get("phys_field")
+                shell = None
+                if self.w_shell > 0 or (phys_raw is not None and phys_target is not None):
+                    masks = batch["geometry"][:, 0].detach().cpu().numpy()
+                    shell = torch.from_numpy(np.stack([first_fluid_shell_mask(m) for m in masks])).to(self.device)
+                    if self.w_shell > 0:
+                        norm_shell_sq += (norm_error_sq[:, :3] * shell[:, None]).sum(dtype=torch.float64)
+                        norm_shell_count += shell.sum()
+
+                if phys_raw is None:
                     continue
 
-                phys = out["phys_fields"].float()
-                target = batch["phys_field"].to(self.device, non_blocking=True)
+                has_phys_output = True
+                phys = phys_raw.float()
+                valid_m1 = torch_build_full_3d_stencil_mask(fluid[:, 0]) > 0.5
+                div = torch_div_h(phys[:, 0], phys[:, 1], phys[:, 2], spacing_m, mask=fluid[:, 0])
+                div_sq += (div.square() * valid_m1).sum(dtype=torch.float64)
+                div_count += valid_m1.sum()
+                solid_max = torch.maximum(solid_max, phys[:, :3].abs().masked_fill(fluid, 0).amax())
+
+                if phys_target is None:
+                    continue
+
+                target = phys_target.to(self.device, non_blocking=True)
                 error_sq = (phys - target).square()
                 phys_sq += (error_sq * fluid).sum(dims, dtype=torch.float64)
                 phys_count += count
-                div = torch_div_h(phys[:, 0], phys[:, 1], phys[:, 2], spacing_m, mask=fluid[:, 0])
-                div_sq += (div.square() * fluid[:, 0]).sum(dtype=torch.float64)
-                solid_max = torch.maximum(solid_max, phys[:, :3].abs().masked_fill(fluid, 0).amax())
-
-                masks = batch["geometry"][:, 0].detach().cpu().numpy()
-                shell = torch.from_numpy(np.stack([first_fluid_shell_mask(m) for m in masks])).to(self.device)
+                assert shell is not None
                 shell_sq += (error_sq[:, :3].sum(dim=1) * shell).sum(dtype=torch.float64)
                 shell_count += shell.sum()
 
@@ -472,8 +544,7 @@ class Flow3DStage1Trainer:
             raise ValueError("validation dataset contains no fluid cells")
         mse = (norm_sq / fluid_count).tolist()
         vel_loss, p_loss = sum(mse[:3]), mse[3]
-        phys_mse = (phys_sq / phys_count.clamp_min(1)).tolist()
-        extra = {}
+        extra: dict[str, float] = {}
         val_loss = self.w_recon * vel_loss + self.w_press * p_loss
         if self.probe_enabled:
             enstrophy_loss, spectrum_loss = (probe_sums / probe_frames).tolist()
@@ -483,15 +554,55 @@ class Flow3DStage1Trainer:
             metric = float(total / eval_frames)
             extra["val_" + name + "_loss"] = metric
             val_loss += self.field_weights[name] * metric
+        if self.w_shell > 0:
+            shell_loss = (norm_shell_sq / norm_shell_count.clamp_min(1)).item()
+            extra["val_first_shell_velocity_loss"] = shell_loss
+            val_loss += self.w_shell * shell_loss
+        aux_weight_map = {
+            "div_loss": self.w_div,
+            "coulomb_gauge_loss": self.w_coulomb,
+            "harmonic_laplacian_loss": self.w_harm,
+        }
+        for aux_key, total in aux_sums.items():
+            metric = float(total / aux_frames[aux_key])
+            extra["val_" + aux_key] = metric
+            val_loss += aux_weight_map[aux_key] * metric
+
+        if phys_count.item() > 0:
+            phys_mse = (phys_sq / phys_count).tolist()
+            rmse_u_ms = math.sqrt(phys_mse[0])
+            rmse_v_ms = math.sqrt(phys_mse[1])
+            rmse_w_ms = math.sqrt(phys_mse[2])
+            rmse_uvw_ms = math.sqrt(sum(phys_mse[:3]))
+            rmse_p_pa = math.sqrt(phys_mse[3])
+        else:
+            rmse_u_ms = float("nan")
+            rmse_v_ms = float("nan")
+            rmse_w_ms = float("nan")
+            rmse_uvw_ms = float("nan")
+            rmse_p_pa = float("nan")
+
+        div_rms_phys_s_inv = (
+            math.sqrt((div_sq / div_count).item())
+            if div_count.item() > 0
+            else float("nan")
+        )
+        near_wall_vel_rmse_ms = (
+            math.sqrt((shell_sq / shell_count).item())
+            if shell_count.item() > 0
+            else float("nan")
+        )
+        solid_interior_max_abs = solid_max.item() if has_phys_output else float("nan")
+
         return Flow3DEvalMetrics(
             val_loss=val_loss, extra=extra,
             val_loss_vel=vel_loss, val_loss_press=p_loss,
-            rmse_u_ms=math.sqrt(phys_mse[0]), rmse_v_ms=math.sqrt(phys_mse[1]),
-            rmse_w_ms=math.sqrt(phys_mse[2]), rmse_uvw_ms=math.sqrt(sum(phys_mse[:3])),
-            rmse_p_pa=math.sqrt(phys_mse[3]),
-            div_rms_phys_s_inv=math.sqrt((div_sq / phys_count.clamp_min(1)).item()),
-            near_wall_vel_rmse_ms=math.sqrt((shell_sq / shell_count.clamp_min(1)).item()),
-            solid_interior_max_abs=solid_max.item(),
+            rmse_u_ms=rmse_u_ms, rmse_v_ms=rmse_v_ms,
+            rmse_w_ms=rmse_w_ms, rmse_uvw_ms=rmse_uvw_ms,
+            rmse_p_pa=rmse_p_pa,
+            div_rms_phys_s_inv=div_rms_phys_s_inv,
+            near_wall_vel_rmse_ms=near_wall_vel_rmse_ms,
+            solid_interior_max_abs=solid_interior_max_abs,
             eval_time_ms=(time.perf_counter() - t_start) * 1000.0,
         )
 

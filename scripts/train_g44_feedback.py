@@ -5,20 +5,25 @@ from contextlib import ExitStack
 import fcntl
 import os
 from pathlib import Path
+import sys
 from time import monotonic
 
 import torch
 import yaml
 
-from check_g43_rollout_design import PROJECT, check_sources, read
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import PROJECT, check_sources, read
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file, sha256_json
-from train_g43_rollout import TrainingInputs, checked_schedule, save_checkpoint, verified_checkpoint
-from verify_candidate_resume import model_state_sha256
+from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from scripts.train_g43_rollout import TrainingInputs, checked_schedule, save_checkpoint, verified_checkpoint
+from scripts.verify_candidate_resume import model_state_sha256
 
 BASE_CONFIG = PROJECT / "configs/flow3d/g43_rollout_design.yaml"
-ARCHIVE = Path("/root/autodl-tmp/model")
+ARCHIVE = Path(os.environ.get("FLOW3D_ARCHIVE_ROOT", PROJECT / "artifacts/model"))
 OUTPUT = ARCHIVE / "g44_stage2_feedback"
 REFERENCE = ARCHIVE / "g43_rollout_design"
 
@@ -55,11 +60,15 @@ def train(arm, cfg, paths, data, codec, codec_hash, source_bindings, root):
     assert base["cache_manifest_sha256"] == cfg["sources"]["train_latents"]["sha256"]
     assert base["codec_sha256"] == cfg["sources"]["codec"]["sha256"]
     model.history_secant = False
+    clock_cap = tuning.get("history_clock_cap", 2)
+    if clock_cap is not None:
+        model.history_clock_cap = int(clock_cap)
     bindings = dict(reference["bindings"])
     bindings.update(source_bindings, **schedule_binding, arm=arm, training_secant=False,
                     loss_arm=base_arm, schedule_sha256=sha256_json(batches))
     metadata = dict(base, format="flow3d.g44.feedback_training.v1", training_arm=arm,
-                    training_secant=False, target_leads=[1, 2], paired_schedule_sha256=bindings["schedule_sha256"],
+                    training_secant=False, history_secant=False, history_clock_cap=model.history_clock_cap,
+                    target_leads=[1, 2], paired_schedule_sha256=bindings["schedule_sha256"],
                     pressure_head_sha256=bindings["pressure_head_sha256"])
     final = dest / "update540"
     records, completed_time, completed_peak = [], 0., 0
@@ -163,7 +172,10 @@ def main(args):
     torch.backends.cudnn.benchmark = flags["cudnn_benchmark"]
     torch.backends.cudnn.deterministic = flags["cudnn_deterministic"]
     torch.set_num_threads(cfg["fine_tuning"]["cpu_threads"])
-    codec = _model_from_payload(torch.load(paths["codec"], map_location="cpu", weights_only=False, mmap=True), "cuda")
+    codec_payload = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )
+    codec = _model_from_payload(codec_payload, "cuda")
     codec.head.p_proj.load_state_dict(torch.load(paths["pressure_head"], weights_only=True))
     codec_hash = model_state_sha256(codec.state_dict())
     assert codec_hash == preflight["calibrated_codec_state_sha256_before_and_after"]

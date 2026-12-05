@@ -2,19 +2,25 @@
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 import yaml
 
-from diagnose_g46_history import LEADS, ORIGINS, step
-from evaluate_g43_rollout import DEVICE, PROJECT, digest, encode_history, frame, read, save
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.diagnose_g46_history import LEADS, ORIGINS, step
+from scripts.evaluate_g43_rollout import DEVICE, PROJECT, digest, encode_history, frame, read, save
 from flow3d.models.flow_matching import straight_bridge
 from flow3d.training.flow_matching import load_flow_matching
-from score_g43_ensemble import load_codec
-from stage1.io.checkpoint import sha256_file
-from trace_g46_native import ARCHIVE, ARM, CHECKPOINT_SHA, G45, SEEDS, case_geometry
+from scripts.score_g43_ensemble import load_codec
+from stage1.io.checkpoint import CheckpointManager, sha256_file
+from scripts.trace_g46_native import ARCHIVE, ARM, CHECKPOINT_SHA, G45, SEEDS, case_geometry
 
 DESIGN = PROJECT / "configs/flow3d/g47_euler_direction.yaml"
 G46 = ARCHIVE / "g46_latent_amplification/restore"
@@ -107,7 +113,7 @@ def profile_euler(model, ctx, source, target, previous_truth):
 
 def load_frozen():
     config = yaml.safe_load(DESIGN.read_bytes())
-    assert Path(config["output"]) == OUT
+    assert resolve_repo_path(config["output"]) == OUT
     assert sha256_file(PROJECT / config["reference"]) == config["reference_sha256"]
     assert sha256_file(G46 / "summary.json") == config["g46_restore_summary_sha256"]
     assert config["development"]["origins"] == ORIGINS and tuple(config["flow"]["taus"]) == TAUS
@@ -216,10 +222,13 @@ def origin(case, issue, model, codec, contract, h5, geom, binding, cfg):
 def run():
     model, cfg = load_frozen()
     codec = load_codec(cfg).eval().requires_grad_(False)
-    contract = torch.load(cfg["sources"]["codec"]["path"], map_location="cpu", mmap=True, weights_only=False)["contract"]
+    codec_path = resolve_repo_path(cfg["sources"]["codec"]["path"])
+    contract = CheckpointManager(codec_path.parent).verify_checkpoint(
+        codec_path, expected_sha256=cfg["sources"]["codec"]["sha256"]
+    )["contract"]
     for case, issues in ORIGINS.items():
         geom, binding = case_geometry(case)
-        h5path = Path(cfg["sources"]["re3m_full_h5"]["path"]).with_name(case + "_wm_full_trajectory.h5")
+        h5path = resolve_repo_path(cfg["sources"]["re3m_full_h5"]["path"]).with_name(case + "_wm_full_trajectory.h5")
         with h5py.File(h5path) as h5:
             for issue in issues:
                 row = origin(case, issue, model, codec, contract, h5, geom, binding, cfg)

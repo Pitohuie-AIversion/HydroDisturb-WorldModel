@@ -1,4 +1,9 @@
 """Continue G50 for one full pass using the measured hardware mode."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import copy
 import fcntl
 import math
@@ -15,10 +20,10 @@ from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.artifact import build_stage1_contract
 from flow3d.training.trainer import Flow3DStage1Trainer
-from g50_fast_batches import fast_batches
-from run_architecture_probe_pipeline import read, write
+from scripts.g50_fast_batches import fast_batches
+from scripts.run_architecture_probe_pipeline import read, write
 from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
-from train_g50_full_stage1 import DATA, LIMITS, ROOT, load_frames
+from scripts.train_g50_full_stage1 import DATA, LIMITS, ROOT, load_frames
 
 HARDWARE = ROOT.parent / "g50_hardware"
 OUT = HARDWARE / "pass1"
@@ -65,7 +70,7 @@ class PassLoader:
             if self.current != expected:
                 raise RuntimeError("packed frame order differs from the original sampler order")
             if self.targets is not None:
-                from benchmark_g50_hardware import attach_targets
+                from scripts.benchmark_g50_hardware import attach_targets
                 attach_targets(batch, self.targets)
             yield batch
 
@@ -110,7 +115,7 @@ def run():
     torch.empty((), dtype=torch.int64).random_(generator=end_loader_rng)
     targets = None
     if cfg["runtime"]["use_cached_probe_targets"]:
-        from benchmark_g50_hardware import get_targets
+        from scripts.benchmark_g50_hardware import get_targets
         targets = get_targets(samples, planned, HARDWARE / "full_targets.pt")
     loader = PassLoader(samples, mode, planned, targets)
     val = DataLoader(data["val"], batch_size=6, pin_memory=True, num_workers=0, collate_fn=collate_flow3d_stage1)

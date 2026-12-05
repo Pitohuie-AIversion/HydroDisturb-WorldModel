@@ -1,4 +1,9 @@
 """Query four flow times on the supervised sources of 12 recorded two-window G45 training batches."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -7,12 +12,12 @@ import torch
 import torch.nn.functional as F
 import yaml
 
-from check_g45_gradient_paths import digest as tensor_hash
-from diagnose_g47_euler_paths import ARM, CHECKPOINT_SHA, DESIGN, G45, OUT, load_frozen, profile_euler
-from evaluate_g43_rollout import DEFAULT, read, save
+from scripts.check_g45_gradient_paths import digest as tensor_hash
+from scripts.diagnose_g47_euler_paths import ARM, CHECKPOINT_SHA, DESIGN, G45, OUT, load_frozen, profile_euler
+from scripts.evaluate_g43_rollout import DEFAULT, read, save
 from flow3d.models.flow_matching import straight_bridge
 from stage1.io.checkpoint import sha256_file
-from train_g43_rollout import TrainingInputs
+from scripts.train_g43_rollout import TrainingInputs
 
 
 @torch.no_grad()

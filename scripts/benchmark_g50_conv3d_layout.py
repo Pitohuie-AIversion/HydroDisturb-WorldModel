@@ -1,4 +1,9 @@
 """Compare Conv3d weight layouts on the selected G50 training path (ABBA, isolated processes)."""
+import sys as _sys
+from pathlib import Path as _Path
+if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import os
 import subprocess
@@ -8,11 +13,11 @@ from unittest.mock import patch
 
 import torch
 
-from benchmark_g50_hardware import OUT, get_targets, run_trial
+from scripts.benchmark_g50_hardware import OUT, get_targets, run_trial
 from flow3d.models import Flow3DStage1Autoencoder
-from run_architecture_probe_pipeline import read, write
+from scripts.run_architecture_probe_pipeline import read, write
 from stage1.io.checkpoint import CheckpointManager, sha256_file
-from train_g50_full_stage1 import DATA, ROOT, load_frames
+from scripts.train_g50_full_stage1 import DATA, ROOT, load_frames
 
 DEST = OUT / "conv3d_layout"
 SEQUENCE = ("contiguous", "channels_last_3d", "channels_last_3d", "contiguous")

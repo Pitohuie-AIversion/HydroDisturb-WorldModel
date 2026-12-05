@@ -32,7 +32,7 @@
 | Re=50 万可辨脱涡相位起点数不减少 | 0/3 | 0/3 | 通过 |
 
 三个条件未同时满足，本轮在 K=2 完成后停止。
-[逐条件开发判定](/root/autodl-tmp/model/g43_rollout_design/phase/gates.json) · [实测尾流波形](/root/autodl-tmp/model/g43_rollout_design/phase/waveforms_phase1.png) · [数据与指标交叉核验](/root/autodl-tmp/model/g43_rollout_design/audit/verification.json)
+逐条件开发判定（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/phase/gates.json`） · 实测尾流波形（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/phase/waveforms_phase1.png`） · 数据与指标交叉核验（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/audit/verification.json`）
 
 ## 短时距收益能否保持
 
@@ -49,7 +49,7 @@
 | 4 万 | B 物理端点 | 0.43 | 0.43 | 0.52 | 1.48 | 2.94 | 0.35 |
 | 4 万 | C 跨步梯度 | 0.43 | 0.43 | 0.53 | 1.64 | 3.28 | 0.35 |
 
-![按预测时距的压力与速度误差](/root/autodl-tmp/model/g43_rollout_design/audit/horizon_errors.png)
+按预测时距的压力与速度误差（归档路径：`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/audit/horizon_errors.png`）
 
 H100 在 Re=50 万覆盖 9.9075 CTU，在 Re=4 万覆盖 2.642 CTU。训练窗口按原表顺序选取，534/540 个起点来自 Re=300 万，其 K=2 约覆盖 0.3963 CTU。附录同时保存相同的 0.7926 CTU（Re=4 万 H30、Re=50 万 H8）指标。
 
@@ -96,7 +96,7 @@ Re=50 万百步预测的潜场位移为相对起报潜场的 RMS 变化。表中
 
 本轮的开发优先级是检查 Stage 2 在预测历史上的潜场演化和背景量回填。训练沿用 G41 的历史增量直通，部署时关闭了直通，可在相同窗口上单独检验这项差异。三组均固定编解码器，本实验不能量化更换 Stage 1 的收益。背景偏差、三维频谱和双成员概率目标需要各自的消融结果，本轮只把概率评分用于评估。
 
-[Re=4 万端点逐窗交换](/root/autodl-tmp/model/g43_rollout_design/audit/terminal_swaps/summary.json) · [Re=50 万端点逐窗交换](/root/autodl-tmp/model/g43_rollout_design/audit/terminal_swaps/re500k/summary.json) · [六项背景量的逐窗残差](/root/autodl-tmp/model/g43_rollout_design/phase/background.json)
+Re=4 万端点逐窗交换（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/audit/terminal_swaps/summary.json`） · Re=50 万端点逐窗交换（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/audit/terminal_swaps/re500k/summary.json`） · 六项背景量的逐窗残差（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/phase/background.json`）
 
 ## 配对与复核
 
@@ -112,4 +112,4 @@ B 从原 CFD 读取物理标签，C 复用内存中的同一份标签。训练�
 
 本轮与回填、流匹配、时序及评分相关的 21 项测试通过。概率评分另与逐对穷举的 2 和 16 成员公式核对。
 
-[训练核验](/root/autodl-tmp/model/g43_rollout_design/train/verification.json) · [百步相位与门槛](/root/autodl-tmp/model/g43_rollout_design/phase/gates.json) · [全时距概率评分](/root/autodl-tmp/model/g43_rollout_design/audit/verification.json) · [parent 逐时距 SI 指标](/root/autodl-tmp/model/g43_rollout_design/eval/parent/summary.json) · [A 逐时距 SI 指标](/root/autodl-tmp/model/g43_rollout_design/eval/A/summary.json) · [B 逐时距 SI 指标](/root/autodl-tmp/model/g43_rollout_design/eval/B/summary.json) · [C 逐时距 SI 指标](/root/autodl-tmp/model/g43_rollout_design/eval/C/summary.json).
+训练核验（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/train/verification.json`） · 百步相位与门槛（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/phase/gates.json`） · 全时距概率评分（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/audit/verification.json`） · parent 逐时距 SI 指标（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/eval/parent/summary.json`） · A 逐时距 SI 指标（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/eval/A/summary.json`） · B 逐时距 SI 指标（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/eval/B/summary.json`） · C 逐时距 SI 指标（`$FLOW3D_ARCHIVE_ROOT/g43_rollout_design/eval/C/summary.json`）.

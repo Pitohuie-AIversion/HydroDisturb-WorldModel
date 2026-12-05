@@ -13,7 +13,7 @@ torch = pytest.importorskip("torch")
 
 from flow3d.cli import forecast as forecast_cli
 from flow3d.cli import predict_from_history as pfh_cli
-from flow3d.data.normalization import SI_NORMALIZER_VERSION
+from flow3d.data.normalization import Flow3DNormalizer, SI_NORMALIZER_VERSION
 from flow3d.models.conditions import ConditionEncoder
 from flow3d.models.dynamics import CleanQueryModeRes
 from flow3d.models.flow_matching import FlowMatchingForecaster
@@ -549,6 +549,8 @@ def test_predict_from_history_anchor_residual_gamma_det_fm_probe_and_si_blend(tm
         np.testing.assert_allclose(a["anchor_residual_lead_weights"], [0.95, 0.95 ** 2, 0.95 ** 3])
         # --latent-probe decoded_b stays on raw decoded fields
         np.testing.assert_array_equal(a["decoded_b"], r["decoded_b"])
+        np.testing.assert_array_equal(r["forecast_field_b"], r["decoded_b"])
+        assert not np.array_equal(a["forecast_field_b"], a["decoded_b"])
         # Solid cells preserved bit-for-bit
         np.testing.assert_array_equal(a["fields"][:, :, ~fluid_mask].view(np.uint32), r["fields"][:, :, ~fluid_mask].view(np.uint32))
         for lead in range(1, 4):
@@ -571,6 +573,7 @@ def test_predict_from_history_anchor_residual_gamma_det_fm_probe_and_si_blend(tm
         with np.load(blend_out) as b:
             assert b["anchor_residual_gamma"].item() == pytest.approx(0.95)
             assert b["si_model_weight"].item() == pytest.approx(w)
+            assert "forecast_field_b" not in b.files
             for lead in range(1, 4):
                 linear = latest[:, fluid_mask] + lead * (latest[:, fluid_mask] - previous[:, fluid_mask])
                 expected_blend = (1.0 - w) * linear + w * anchored_fields[lead - 1][:, fluid_mask].astype(np.float64)
@@ -596,12 +599,30 @@ def test_predict_from_history_anchor_residual_gamma_det_fm_probe_and_si_blend(tm
         assert a["anchor_residual_gamma"].item() == pytest.approx(0.95)
         np.testing.assert_allclose(a["anchor_residual_lead_weights"], [0.95, 0.95 ** 2, 0.95 ** 3])
         np.testing.assert_array_equal(a["decoded_b"], r["decoded_b"])
+        for bundle in (a, r):
+            assert bundle["b_components"].tolist() == ["mu_u", "mu_v", "mu_w", "mu_p", "sigma_uvw", "sigma_p"]
+            assert bundle["b_units"].tolist() == ["m/s", "m/s", "m/s", "Pa", "m/s", "Pa"]
+            assert bundle["forecast_field_b_layout"].item() == "lead,feature"
+            expected_stats = np.stack([Flow3DNormalizer().fit_frame(frame, fluid_mask).as_array()
+                                       for frame in bundle["fields"]])
+            np.testing.assert_array_equal(bundle["forecast_field_b"], expected_stats)
+            assert bundle["decoded_b"].shape == (2, 3, 6)
+        # Positive member noise makes the velocity spread of the mean smaller than the mean member spread.
+        assert (r["forecast_field_b"][:, 4] < r["decoded_b"][:, :, 4].mean(axis=0)).any()
         np.testing.assert_array_equal(a["fields"][:, :, ~fluid_mask].view(np.uint32), r["fields"][:, :, ~fluid_mask].view(np.uint32))
         for lead in range(1, 4):
             expected_field = apply_decode_residual_anchoring(
                 r["fields"][lead - 1], expected_res, lead, 0.95, fluid_mask=fluid_mask
             )
             np.testing.assert_allclose(a["fields"][lead - 1], expected_field, rtol=1e-5, atol=1e-5)
+
+    fm_latent_only = tmp_path / "fm_latent.npz"
+    codec.decode_calls = 0
+    pfh_cli.main([*fm_common, "--latent-only", "--output", str(fm_latent_only)])
+    assert codec.decode_calls == 0
+    with np.load(fm_latent_only) as fast, np.load(fm_raw) as full:
+        assert {"forecast_field_b", "fields", "decoded_b"}.isdisjoint(fast.files)
+        np.testing.assert_array_equal(fast["predicted_b"], full["predicted_b"])
 
 
 # ---------------------------------------------------------------------------

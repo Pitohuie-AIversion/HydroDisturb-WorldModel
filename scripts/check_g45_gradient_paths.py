@@ -6,22 +6,28 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 import torch
 import yaml
-from check_g43_rollout_design import read
-from train_g43_rollout import TrainingInputs, verified_checkpoint
-from train_g44_feedback import ARCHIVE, BASE_CONFIG
-from train_g44_feedback import OUTPUT as G44
-from train_g45_stop_sigma import stop_velocity_scale_gradient
-from verify_candidate_resume import model_state_sha256
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import read
+from scripts.train_g43_rollout import TrainingInputs, verified_checkpoint
+from scripts.train_g44_feedback import ARCHIVE, BASE_CONFIG
+from scripts.train_g44_feedback import OUTPUT as G44
+from scripts.train_g45_stop_sigma import stop_velocity_scale_gradient
+from scripts.verify_candidate_resume import model_state_sha256
 
 from flow3d.data.latent_cache import _model_from_payload
 from flow3d.training.rollout_objective import rollout_objective
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import CheckpointManager, sha256_file
 
 ROOT = ARCHIVE / "g45_velocity_scale_gradient"
 HERE = ROOT / "audit"
@@ -168,10 +174,10 @@ def run(arms):
     )
     indices = np.rint(np.linspace(0, 269, 12)).astype(int)
     assert [int(i) + 1 for i in indices] == native["phase1_batch_1based"]
-    codec = _model_from_payload(
-        torch.load(paths["codec"], map_location="cpu", mmap=True, weights_only=False),
-        "cuda",
+    codec_payload = CheckpointManager(paths["codec"].parent).verify_checkpoint(
+        paths["codec"], expected_sha256=cfg["sources"]["codec"]["sha256"]
     )
+    codec = _model_from_payload(codec_payload, "cuda")
     codec.head.p_proj.load_state_dict(
         torch.load(paths["pressure_head"], weights_only=True)
     )

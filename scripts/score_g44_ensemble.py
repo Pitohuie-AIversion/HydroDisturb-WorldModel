@@ -2,18 +2,25 @@
 
 import argparse
 from pathlib import Path
+import sys
 
 import h5py
 import numpy as np
 import torch
 import yaml
-from evaluate_g43_rollout import read, save
-from score_g43_ensemble import MEMBERS, digest, field, load_codec, scores
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from scripts.check_g43_rollout_design import resolve_repo_path
+from scripts.evaluate_g43_rollout import read, save
+from scripts.score_g43_ensemble import MEMBERS, digest, field, load_codec, scores
 
 from flow3d.data.adapters import _grid_spacing
 from stage1.io.checkpoint import sha256_file
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = _PROJECT_ROOT
 CONFIG = PROJECT / "configs/flow3d/g44_stage2_feedback.yaml"
 
 
@@ -23,8 +30,8 @@ def main(arms):
     ref = PROJECT / cfg["reference"]
     assert sha256_file(ref) == cfg["reference_sha256"]
     base = yaml.safe_load(ref.read_bytes())
-    root = Path(cfg["output"])
-    data = Path(base["sources"]["re3m_full_h5"]["path"]).parent
+    root = resolve_repo_path(cfg["output"])
+    data = resolve_repo_path(base["sources"]["re3m_full_h5"]["path"]).parent
     torch.set_num_threads(2)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = True
