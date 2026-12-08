@@ -127,3 +127,54 @@ def test_latent_rate_h8_updates_from_h1_and_backpropagates_through_oracle_b_roll
     for parameter in (model.ae.encoder.weight, model.ae.decoder.weight, dynamics.dynamics.latent_rate[-1].weight):
         assert parameter.grad is not None
         assert parameter.grad.isfinite().all() and parameter.grad.count_nonzero() > 0
+
+
+def test_direct_leads_share_history_and_only_use_future_b_for_readout():
+    torch.manual_seed(42)
+    dynamics = ConditionedForecaster(8, width=16, update_rule="direct_lead")
+    model = DeterministicJointForecast(TinyCodec(), dynamics)
+    with torch.no_grad():
+        dynamics.dynamics.latent_rate[-1].weight.normal_(std=.1)
+    fields = torch.randn(2, 6, 4, 1, 2, 2)
+    background = torch.rand(2, 6, 6) + .5
+    leads = torch.tensor([[2, 71], [8, 100]])
+    geometry = torch.ones(2, 1, 2, 2)
+    condition = {"dt_phys_s": .02, "dt_ctu": .1}
+    history_calls = []
+    hook = dynamics.dynamics.spatiotemporal_blocks[0].register_forward_hook(
+        lambda *_: history_calls.append(1),
+    )
+
+    def forecast(norm, b, lead_steps):
+        return step_batch(
+            model, {"norm": norm, "b": b, "lead_steps": lead_steps, "origin_s": torch.tensor([.06, .08])},
+            geometry, condition, 4, device="cpu", amp=False,
+        )
+
+    try:
+        errors, _, both, target, _ = forecast(fields, background, leads)
+    finally:
+        hook.remove()
+    assert history_calls == [1]
+    assert errors.shape == (2, 2, 2) and both.shape == (2, 2, 4, 1, 2, 2)
+    for column in range(2):
+        index = [0, 1, 2, 3, 4 + column]
+        _, _, single, expected_target, _ = forecast(fields[:, index], background[:, index], leads[:, column:column + 1])
+        torch.testing.assert_close(single[:, 0], both[:, column])
+        torch.testing.assert_close(expected_target[:, 0], target[:, column])
+
+    shared_b = background.clone()
+    shared_b[:, 5] = shared_b[:, 4]
+    _, _, same_readout, _, _ = forecast(fields, shared_b, leads)
+    assert (same_readout[:, 0] - same_readout[:, 1]).abs().max() > 1e-5
+
+    shifted = background.clone()
+    shifted[:, 4:, 0] += 2
+    _, _, changed, _, _ = forecast(fields, shifted, leads)
+    expected_shift = torch.zeros_like(both)
+    expected_shift[:, :, 0] = 2
+    torch.testing.assert_close(changed - both, expected_shift)
+
+    errors.mean(dim=(0, 1)).sum().backward()
+    for parameter in (model.ae.encoder.weight, model.ae.decoder.weight, dynamics.lead_embedding[0].weight):
+        assert parameter.grad is not None and parameter.grad.count_nonzero() > 0

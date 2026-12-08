@@ -21,8 +21,8 @@ class ConditionedForecaster(nn.Module):
         super().__init__()
         if not 1 <= history_length <= 4:
             raise ValueError("Clean/Query supports a history of one to four frames")
-        if update_rule not in ("mode_res", "latent_rate"):
-            raise ValueError("Clean/Query update_rule must be mode_res or latent_rate")
+        if update_rule not in ("mode_res", "latent_rate", "direct_lead"):
+            raise ValueError("Clean/Query update_rule must be mode_res, latent_rate or direct_lead")
         self.channels = channels
         self.history_length = history_length
         self.width = width
@@ -33,12 +33,21 @@ class ConditionedForecaster(nn.Module):
         self.dynamics = CleanQueryModeRes(channels=channels, history_length=history_length,
                                           width=width, num_heads=num_heads, condition_dim=256, patch_size=patch_size,
                                           spatiotemporal_depth=spatiotemporal_depth, ffn_dim=ffn_dim)
+        if update_rule == "direct_lead":
+            self.lead_embedding = nn.Sequential(nn.Linear(1, width), nn.SiLU(), nn.Linear(width, width))
 
     def forward(self, z, b, conditions, origin_times_s, horizon, *, mixed_precision=False, increment_factor=None,
-                detach_feedback=False, predict_background: bool = True, feedback_background=None):
-        """Roll out at a fixed issue time, optionally supplying observed b for feedback."""
+                detach_feedback=False, predict_background: bool = True, feedback_background=None, lead_steps=None):
+        """Predict at a fixed issue time with rolling or direct time-conditioned queries."""
         if horizon < 1 or z.size(1) > self.history_length:
             raise ValueError("expected a positive horizon and a supported history length")
+        if self.update_rule == "direct_lead":
+            if feedback_background is not None:
+                raise ValueError("Direct lead forecasts only condition on observed history")
+            return self._direct_forecast(z, b, conditions, origin_times_s, horizon, lead_steps,
+                                         mixed_precision=mixed_precision, predict_background=predict_background)
+        if lead_steps is not None:
+            raise ValueError("Explicit forecast leads require the direct lead model")
         if feedback_background is not None and (
             predict_background or feedback_background.shape != (z.size(0), horizon, b.size(-1))
         ):
@@ -70,6 +79,33 @@ class ConditionedForecaster(nn.Module):
             z = torch.cat((z, feedback_z[:, None]), dim=1)[:, -self.history_length:]
             b = torch.cat((b, feedback_b[:, None]), dim=1)[:, -self.history_length:]
         return torch.stack(forecasts, dim=1), torch.stack(statistics, dim=1) if predict_background else None
+
+    def _direct_forecast(self, z, b, conditions, origin_times_s, horizon, lead_steps, *,
+                         mixed_precision, predict_background):
+        if lead_steps is None:
+            lead_steps = torch.arange(1, horizon + 1).expand(z.size(0), -1)
+        if (lead_steps.shape != (z.size(0), horizon) or lead_steps.dtype not in (torch.int32, torch.int64)
+                or not (lead_steps > 0).all()):
+            raise ValueError("Direct lead steps must be positive integers with shape [B, requested targets]")
+        dt_ctu = [condition_cadence(row, "dt_ctu", required=True) for row in conditions]
+        dt_s = [condition_cadence(row, "dt_phys_s", required=True) for row in conditions]
+        lead_columns = lead_steps.transpose(0, 1).tolist()
+        last = z[:, -1]
+        forecasts = []
+        with torch.autocast(device_type=z.device.type, dtype=torch.bfloat16, enabled=mixed_precision):
+            clean = self.dynamics.clean_tokens(z)
+            history_kv = self.dynamics.memory_kv(clean.flatten(1, 2))
+            for leads in lead_columns:
+                times = [t + k * dt for t, k, dt in zip(origin_times_s, leads, dt_s, strict=True)]
+                elapsed = torch.tensor([[k * dt] for k, dt in zip(leads, dt_ctu, strict=True)],
+                                       device=z.device, dtype=torch.float32)
+                tokens = self.conditions(conditions, z, b, origin_times_s=origin_times_s, target_times_s=times)
+                query = self.dynamics.query_tokens(clean, tokens, history_kv=history_kv,
+                                                   lead_embedding=self.lead_embedding(elapsed.log1p()))
+                delta = self.dynamics.predict_latent_rate(query, last)
+                forecasts.append(last.float() + delta.float())
+        persisted_b = b[:, -1:].expand(-1, horizon, -1) if predict_background else None
+        return torch.stack(forecasts, dim=1), persisted_b
 
 
 def train_conditioned(train_sequences, *, history_length, rollout_steps, epochs, learning_rate, batch_size,

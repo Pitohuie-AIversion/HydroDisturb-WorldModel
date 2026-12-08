@@ -14,6 +14,7 @@ from stage1.io.checkpoint import sha256_file
 
 
 _GRID = (64, 96, 192)
+DIRECT_LEAD_BANDS = ((1, 8), (9, 100))
 _SPLITS = {
     "train": list(range(1, 1232)),
     "purge_before_val": list(range(1232, 1236)),
@@ -36,6 +37,8 @@ class Re350kWindows(Dataset):
         history: int,
         horizon: int,
         physical: np.ndarray | None = None,
+        *,
+        lead_bands: tuple[tuple[int, int], ...] | None = None,
     ) -> None:
         self._norm = norm
         self._background = background
@@ -46,14 +49,35 @@ class Re350kWindows(Dataset):
         self.horizon = horizon
         self._length = history + horizon
         self._physical = physical
+        self.lead_bands = lead_bands
+        self.set_epoch(0)
 
     def __len__(self) -> int:
         return len(self._steps) - self._length + 1
+
+    def set_epoch(self, epoch: int, *, seed: int = 42) -> None:
+        if self.lead_bands is not None:
+            generator = torch.Generator().manual_seed(seed + epoch)
+            self._target_leads = torch.stack([
+                torch.randint(low, high + 1, (len(self),), generator=generator)
+                for low, high in self.lead_bands
+            ], dim=-1)
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         start = range(len(self))[index]
         stop = start + self._length
         target_start = start + self._history
+        if self.lead_bands is not None:
+            leads = self._target_leads[start]
+            targets = target_start - 1 + leads
+            history = slice(start, target_start)
+            return {
+                "norm": torch.from_numpy(np.concatenate((self._norm[history], self._norm[targets.numpy()]))),
+                "b": torch.from_numpy(np.concatenate((self._background[history], self._background[targets.numpy()]))),
+                "origin_s": self._times_s[target_start - 1],
+                "target_steps": self._steps[targets],
+                "lead_steps": leads,
+            }
         item = {
             "norm": torch.from_numpy(self._norm[start:stop]),
             "b": torch.from_numpy(self._background[start:stop]),
@@ -96,13 +120,15 @@ def _load_array(archive: Path, manifest: dict[str, Any], name: str, shape: tuple
 
 
 def load_re350k_windows(
-    archive: Path, history: int, horizon: int,
+    archive: Path, history: int, horizon: int, *, lead_bands: tuple[tuple[int, int], ...] | None = None,
 ) -> tuple[Re350kWindows, Re350kWindows, dict[str, Any]]:
     """Use the registered splits, shortening only the horizon of validation windows if needed."""
     train_steps, val_steps = _SPLITS["train"], _SPLITS["val"]
     val_horizon = min(horizon, len(val_steps) - history)
     if min(history, horizon, val_horizon) < 1 or history + horizon > len(train_steps):
         raise ValueError("Re350k needs a positive training and validation horizon within their respective splits")
+    if lead_bands is not None and (not lead_bands or any(not 1 <= lo <= hi <= horizon for lo, hi in lead_bands)):
+        raise ValueError("Training lead bands must fit inside the Re350k training horizon")
     manifest = json.loads((archive / "split_manifest.json").read_text(encoding="utf-8"))
     loaded_steps = train_steps + val_steps
     train_count, val_count = len(train_steps), len(val_steps)
@@ -136,7 +162,7 @@ def load_re350k_windows(
     geometry_tensor = torch.from_numpy(geometry)
     train = Re350kWindows(
         norm[:train_count], background[:train_count], geometry_tensor,
-        train_steps, times_s[:train_count], history, horizon,
+        train_steps, times_s[:train_count], history, horizon, lead_bands=lead_bands,
     )
     val = Re350kWindows(
         norm[train_count:], background[train_count:], geometry_tensor,

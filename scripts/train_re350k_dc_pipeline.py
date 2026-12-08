@@ -18,12 +18,11 @@ from train_re350k_dc import load_inputs
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from flow3d.data.re350k_windows import load_re350k_windows
 from flow3d.data.schema import load_yaml_or_json_config
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.re350k_rollout_diagnostics import DEFAULT_ROLLOUT_INTERVAL
 from flow3d.training.re350k_stage2_ddp import (
-    AE_LR_RATIO, HISTORY, LR_DYNAMICS, STAGE2_ROLLOUTS, TRUE_B_FEEDBACK, fit_stage2,
+    AE_LR_RATIO, HISTORY, LR_DYNAMICS, STAGE2_ROLLOUTS, TRUE_B_FEEDBACK, fit_stage2, load_stage2_windows,
 )
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, allocate_tensorboard_run, tensorboard_run_name
 from stage1.io.checkpoint import sha256_file
@@ -73,7 +72,7 @@ def run(args, *, device, rank):
     dist.broadcast_object_list(registered, src=0, device=device)
     reference, manifest, orders = registered[0]
     horizon, update_rule, oracle_b_feedback = STAGE2_ROLLOUTS[args.stage2_rollout]
-    stage2_train, stage2_val, window_manifest = load_re350k_windows(archive, HISTORY, horizon)
+    stage2_train, stage2_val, window_manifest = load_stage2_windows(archive, HISTORY, horizon, update_rule=update_rule)
     if window_manifest != manifest:
         raise ValueError("Stage 1 and Stage 2 split manifests must be identical")
     if args.smoke:
@@ -101,7 +100,9 @@ def run(args, *, device, rank):
             reynolds_number=350000, model="DC-AE", stage="Stage 1+2", gpu_count=world_size,
             per_gpu_batch_size=args.per_gpu_batch, predictor=(args.stage2_depth, args.predictor_width, ffn_dim),
         )
-        if args.stage2_rollout != "legacy":
+        if update_rule == "direct_lead":
+            name += " - Direct leads H1-H8 and H9-H100"
+        elif args.stage2_rollout != "legacy":
             name += f" - Stage 2 H{horizon} - {'Full rate' if update_rule == 'latent_rate' else 'Fixed inertia'}"
         if args.stage2_predictor_lr != LR_DYNAMICS:
             name += f" - predictor LR {args.stage2_predictor_lr:g}"
@@ -129,6 +130,8 @@ def run(args, *, device, rank):
                 "per_gpu_microbatch_size": args.stage2_microbatch or args.per_gpu_batch,
             },
         }
+        if stage2_train.lead_bands is not None:
+            plan["stage2"]["sampled_lead_bands"] = stage2_train.lead_bands
         archive_driver["write"](output / "pipeline_plan.json", plan)
         print(f"PIPELINE START random Stage 1 initialization, Stage1={len(orders)} epochs "
               f"Stage2={stage2_epochs} epochs {args.stage2_rollout} GPUs={world_size} global_batch={global_batch} "
@@ -166,7 +169,9 @@ def resume_stage2(args, *, device, rank):
     previous, last = summary["config"], summary["history"][-1]
     if sha256_file(archive / "split_manifest.json") != previous["contract"]["split_sha256"]:
         raise ValueError("Stage 2 must resume on the original data split")
-    train, val, manifest = load_re350k_windows(archive, previous["history_frames"], previous["horizon"])
+    update_rule = previous.get("update_rule", "mode_res")
+    train, val, manifest = load_stage2_windows(archive, previous["history_frames"], previous["horizon"],
+                                              update_rule=update_rule)
     ae_config = previous["stage1_config"]
     ae = Flow3DStage1Autoencoder.from_config(ae_config).to(device)
     optimizer = torch.optim.AdamW(ae.parameters())
@@ -179,7 +184,7 @@ def resume_stage2(args, *, device, rank):
         predictor_width=previous["model_width"], ffn_dim=previous.get("ffn_dim"),
         tensorboard_rollout_every=args.tensorboard_rollout_every,
         tensorboard_run_dir=plan.get("tensorboard_run_dir"),
-        update_rule=previous.get("update_rule", "mode_res"),
+        update_rule=update_rule,
         oracle_b_feedback=previous["contract"]["b_rule"] == TRUE_B_FEEDBACK,
         predictor_lr=previous["lr_dynamics"],
         microbatch_size=previous.get("per_gpu_microbatch_size"),
@@ -201,7 +206,7 @@ def main():
     parser.add_argument("--stage2-microbatch", type=int,
                         help="Stage 2 windows per GPU forward/backward before accumulating to the full batch")
     parser.add_argument("--stage2-rollout", choices=STAGE2_ROLLOUTS, default="legacy",
-                        help="Training update and horizon; use latent-rate-h8 for the full-rate H8 experiment")
+                        help="Stage 2 forecasting strategy; direct-lead samples one short and one long target")
     parser.add_argument("--predictor-width", type=int, default=256)
     parser.add_argument("--ffn-dim", type=int)
     parser.add_argument("--smoke", action="store_true", help="Run two full-grid updates per stage into a separate directory")

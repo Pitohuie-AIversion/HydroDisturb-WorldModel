@@ -15,6 +15,7 @@ from torch import nn
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, DistributedSampler
 
+from flow3d.data.re350k_windows import DIRECT_LEAD_BANDS, load_re350k_windows
 from flow3d.training.dynamics import ConditionedForecaster
 from flow3d.training.forecast_diagnostics import write_forecast_snapshot
 from flow3d.training.joint_forecast import step_batch, validate
@@ -33,9 +34,15 @@ STAGE2_ROLLOUTS = {
     "mode-res-h8": (8, "mode_res", True),
     "latent-rate-h2": (2, "latent_rate", True),
     "latent-rate-h8": (8, "latent_rate", True),
+    "direct-lead": (DIRECT_LEAD_BANDS[-1][1], "direct_lead", False),
 }
 TRUE_B_READOUT = "true_future_readout_only"
 TRUE_B_FEEDBACK = "true_future_readout_and_feedback"
+
+
+def load_stage2_windows(archive, history, horizon, *, update_rule):
+    lead_bands = DIRECT_LEAD_BANDS if update_rule == "direct_lead" else None
+    return load_re350k_windows(archive, history, horizon, lead_bands=lead_bands)
 
 
 class DeterministicJointForecast(nn.Module):
@@ -46,7 +53,7 @@ class DeterministicJointForecast(nn.Module):
         self.oracle_b_feedback = oracle_b_feedback
 
     def forward(self, history, history_b, future_b, geometry, conditions, origin_s, *,
-                amp, generator=None, matching_targets=None):
+                amp, generator=None, matching_targets=None, lead_steps=None):
         if matching_targets is not None:
             raise ValueError("Clean/Query Mode-Res does not use flow-matching supervision")
         with torch.autocast(history.device.type, dtype=torch.bfloat16, enabled=amp):
@@ -55,6 +62,7 @@ class DeterministicJointForecast(nn.Module):
                 z, history_b, conditions, origin_s, future_b.shape[1],
                 mixed_precision=amp, predict_background=False, detach_feedback=False,
                 feedback_background=future_b if self.oracle_b_feedback else None,
+                lead_steps=lead_steps,
             )
             prediction = self.ae.decode(predicted_z, geometry, b=future_b)["phys_fields"]
         return prediction, None
@@ -108,6 +116,8 @@ def _setup_artifacts(output, parent_checkpoint, config):
             update_rule=config["update_rule"], horizon=config["horizon"],
             validation_horizon=config["validation_horizon"],
         )
+    if "sampled_lead_bands" in config:
+        config["contract"]["sampled_lead_bands"] = config["sampled_lead_bands"]
     del parent
     output.mkdir(parents=True, exist_ok=True)
     _publish(output / "budget.json", config)
@@ -190,6 +200,11 @@ def fit_stage2(ae, optimizer, train, val, manifest, output, *, device, rank, wor
         microbatch_size = per_gpu_batch_size
     if not 1 <= microbatch_size <= per_gpu_batch_size:
         raise ValueError("Stage 2 microbatch must be between one and the per-GPU batch size")
+    direct = update_rule == "direct_lead"
+    if direct and (train.lead_bands != DIRECT_LEAD_BANDS or oracle_b_feedback):
+        raise ValueError("Direct lead training needs the registered lead bands and true b for readout only")
+    if not direct and train.lead_bands is not None:
+        raise ValueError("Sampled lead bands require the direct lead model")
     ae_lr = predictor_lr * AE_LR_RATIO
     if len(optimizer.param_groups) != 1 or (resume_checkpoint is None and not optimizer.state):
         raise ValueError("Expected one AE optimizer group and, for a fresh handoff, its Stage 1 moments")
@@ -247,6 +262,9 @@ def fit_stage2(ae, optimizer, train, val, manifest, output, *, device, rank, wor
         "ae_optimizer_state": "inherited", "tensorboard_step_every": DEFAULT_STEP_INTERVAL,
         "tensorboard_rollout_every": tensorboard_rollout_every,
     }
+    if direct:
+        config["sampled_lead_bands"] = [list(band) for band in train.lead_bands]
+    train_leads = "one target H1–H8 and one H9–H100 per window" if direct else f"H{train.horizon}"
     start_epoch = 0
     step = 0
     history = []
@@ -301,12 +319,14 @@ def fit_stage2(ae, optimizer, train, val, manifest, output, *, device, rank, wor
         if rank == 0 and resume_checkpoint is None:
             initial = validate(model, val_loader, geometry, condition, HISTORY, **validation_options)
             _record_validation(tb.writer, initial, 0)
-            print(f"Stage 2 ready: {update_rule} train H{train.horizon}, validation H{val.horizon}, "
+            print(f"Stage 2 ready: {update_rule} train {train_leads}, validation H{val.horizon}, "
                   f"{config['total_updates']} updates, microbatch={microbatch_size}, lrs={predictor_lr:g}/{ae_lr:g}, "
                   f"TensorBoard={tb.log_dir}; initial validation={initial['val_loss']:.6g}", flush=True)
         dist.barrier()
         for epoch in range(start_epoch + 1, epochs + 1):
             sampler.set_epoch(epoch - 1)
+            if direct:
+                train.set_epoch(epoch - 1, seed=SEED)
             parallel.train()
             total = torch.zeros(2, device=device)
             local_windows = 0

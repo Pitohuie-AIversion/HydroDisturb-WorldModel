@@ -1,4 +1,4 @@
-"""Fixed-window, observed-background rollout diagnostics for Re350k Stage 2."""
+"""Fixed-window, observed-background forecast diagnostics for Re350k Stage 2."""
 
 from __future__ import annotations
 
@@ -54,8 +54,10 @@ class Re350kRolloutDiagnostics:
             wave, xy = self._predict(model, geometry, condition, amp=amp)
         finally:
             model.train(was_training)
-        writer.add_figure("stage2/rollout/cross_velocity_H001-H060", self._wave_figure(wave, step), step)
-        writer.add_figure("stage2/rollout/xy-comparison-H001-H100", self._xy_figure(xy, step), step)
+        mode = ("Direct leads · true b for decoding" if model.dynamics.update_rule == "direct_lead"
+                else "Autoregressive · observed b feedback")
+        writer.add_figure("stage2/rollout/cross_velocity_H001-H060", self._wave_figure(wave, step, mode), step)
+        writer.add_figure("stage2/rollout/xy-comparison-H001-H100", self._xy_figure(xy, step, mode), step)
         writer.flush()
 
     def _predict(self, model, geometry, condition, *, amp):
@@ -65,14 +67,22 @@ class Re350kRolloutDiagnostics:
         past_b, future_b = self.background.unsqueeze(0).to(device).split((history.size(1), HORIZON), dim=1)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
             initial = model.ae.encode(history, geom)
-        z, _ = model.dynamics(
-            initial, past_b, [condition], [self.origin_s], HORIZON, mixed_precision=amp,
-            predict_background=False, feedback_background=future_b,
-        )
+        leads = sorted(set(range(1, WAVE_HORIZON + 1)).union(XY_LEADS))
+        if model.dynamics.update_rule == "direct_lead":
+            z, _ = model.dynamics(
+                initial, past_b, [condition], [self.origin_s], len(leads), mixed_precision=amp,
+                predict_background=False, lead_steps=torch.tensor([leads]),
+            )
+        else:
+            z, _ = model.dynamics(
+                initial, past_b, [condition], [self.origin_s], HORIZON, mixed_precision=amp,
+                predict_background=False, feedback_background=future_b,
+            )
+            z = z[:, [lead - 1 for lead in leads]]
         wave, xy = [], []
-        for lead in sorted(set(range(1, WAVE_HORIZON + 1)).union(XY_LEADS)):
+        for index, lead in enumerate(leads):
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
-                fields = model.ae.decode(z[:, lead - 1:lead], geom, b=future_b[:, lead - 1:lead])["phys_fields"][0, 0]
+                fields = model.ae.decode(z[:, index:index + 1], geom, b=future_b[:, lead - 1:lead])["phys_fields"][0, 0]
             if lead <= WAVE_HORIZON:
                 v = fields[(1, *self.station)].double().mean().item()
                 wave.append(v / self.speed - self.reference)
@@ -80,7 +90,7 @@ class Re350kRolloutDiagnostics:
                 xy.append(fields[[1, 3], self.z_index].float().cpu().numpy())
         return np.asarray(wave), np.stack(xy)
 
-    def _wave_figure(self, forecast, step):
+    def _wave_figure(self, forecast, step, mode):
         from matplotlib.figure import Figure
 
         fig = Figure(figsize=(9, 3.8), dpi=100, layout="constrained")
@@ -97,13 +107,13 @@ class Re350kRolloutDiagnostics:
                 index = int(sustained.argmax())
                 lead = index + 1
                 ax.annotate(f"H{lead}", (lead, values[index]), xytext=(3, 9), textcoords="offset points", color=color)
-        ax.set(title=f"Re 350,000 · CFD frame {ISSUE} · Update {step:,} · observed b feedback",
+        ax.set(title=f"Re 350,000 · CFD frame {ISSUE} · Update {step:,} · {mode}",
                xlabel="Native CFD steps ahead", ylabel="Cross-stream velocity departure / U", xlim=(1, WAVE_HORIZON))
         ax.grid(axis="y", alpha=.22)
         ax.legend(frameon=False)
         return fig
 
-    def _xy_figure(self, forecast, step):
+    def _xy_figure(self, forecast, step, mode):
         from matplotlib import colormaps
         from matplotlib.figure import Figure
 
@@ -133,6 +143,5 @@ class Re350kRolloutDiagnostics:
             ax.set_xlabel("x/D")
         for mesh, y, label in zip(meshes, (.55, .34), ("v (m/s)", "p (Pa)"), strict=True):
             fig.colorbar(mesh, cax=fig.add_axes((.90, y, .018, .15)), extend="both", label=label)
-        fig.suptitle(f"Re 350,000 · Central XY · CFD frame {ISSUE} · Update {step:,}\n"
-                     "Predicted z and observed b feedback at every native CFD step", y=.993)
+        fig.suptitle(f"Re 350,000 · Central XY · CFD frame {ISSUE} · Update {step:,}\n{mode}", y=.993)
         return fig

@@ -14,10 +14,9 @@ import torch.distributed as dist
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from flow3d.data.re350k_windows import load_re350k_windows
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.re350k_rollout_diagnostics import DEFAULT_ROLLOUT_INTERVAL
-from flow3d.training.re350k_stage2_ddp import HISTORY, LR_DYNAMICS, STAGE2_ROLLOUTS, fit_stage2
+from flow3d.training.re350k_stage2_ddp import HISTORY, LR_DYNAMICS, STAGE2_ROLLOUTS, fit_stage2, load_stage2_windows
 from flow3d.training.tensorboard import allocate_tensorboard_run, tensorboard_run_name
 from stage1.io.checkpoint import CheckpointManager, sha256_file
 
@@ -30,7 +29,7 @@ def run(args, device, rank, world_size):
     contract = payload["contract"]
     manifest_path = args.data_archive / "split_manifest.json"
     horizon, update_rule, oracle_b_feedback = STAGE2_ROLLOUTS[args.stage2_rollout]
-    train, validation, manifest = load_re350k_windows(args.data_archive, HISTORY, horizon)
+    train, validation, manifest = load_stage2_windows(args.data_archive, HISTORY, horizon, update_rule=update_rule)
     stage1_epochs = config["training"]["max_epochs"]
     stage1_batch = config["training"]["batch_size"]
     stage1_updates = math.ceil(len(manifest["splits"]["train"]) / stage1_batch) * stage1_epochs
@@ -57,7 +56,9 @@ def run(args, device, rank, world_size):
                 reynolds_number=350000, model="DC-AE", stage="Stage 2", gpu_count=world_size,
                 per_gpu_batch_size=args.per_gpu_batch, predictor=(args.stage2_depth, args.predictor_width, args.ffn_dim),
             )
-            if args.stage2_rollout != "legacy":
+            if update_rule == "direct_lead":
+                name += " - Direct leads H1-H8 and H9-H100"
+            elif args.stage2_rollout != "legacy":
                 name += f" - H{horizon} - {'Full rate' if update_rule == 'latent_rate' else 'Fixed inertia'}"
             if args.stage2_predictor_lr != LR_DYNAMICS:
                 name += f" - predictor LR {args.stage2_predictor_lr:g}"
@@ -95,7 +96,7 @@ def main():
     parser.add_argument("--predictor-width", type=int, default=64)
     parser.add_argument("--ffn-dim", type=int, default=256)
     parser.add_argument("--stage2-rollout", choices=STAGE2_ROLLOUTS, default="legacy",
-                        help="Training update and horizon; use latent-rate-h8 for the full-rate H8 experiment")
+                        help="Stage 2 forecasting strategy; direct-lead samples one short and one long target")
     parser.add_argument("--probe-updates", type=int)
     parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--tensorboard-rollout-every", type=int, default=DEFAULT_ROLLOUT_INTERVAL,

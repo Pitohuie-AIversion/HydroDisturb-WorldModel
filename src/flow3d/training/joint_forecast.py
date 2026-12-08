@@ -68,10 +68,12 @@ def step_batch(model, batch, geometry, condition, history, *, device, amp,
     statistics = batch["b"].to(device, non_blocking=True)
     geometry = geometry[None].expand(len(fields), -1, -1, -1, -1)
     observed, future_b = fields[:, :history], statistics[:, history:]
+    lead_options = {"lead_steps": batch["lead_steps"]} if "lead_steps" in batch else {}
     prediction, matching = model(
         observed, statistics[:, :history], future_b, geometry, [condition] * len(fields),
         batch["origin_s"].tolist(), amp=amp, generator=generator,
         matching_targets=fields[:, history:] if train_matching else None,
+        **lead_options,
     )
     ae = model.module.ae if isinstance(model, DistributedDataParallel) else model.ae
     with torch.no_grad():

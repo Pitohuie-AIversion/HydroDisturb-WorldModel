@@ -135,6 +135,22 @@ class CleanQueryModeRes(nn.Module):
             tokens = block(tokens, self.time_pos[-length:] if index == 0 else None)
         return tokens
 
+    def query_tokens(self, clean: Tensor, conditions: Tensor, *, history_kv: Tensor | None = None,
+                     lead_embedding: Tensor | None = None) -> Tensor:
+        condition_tokens = self.condition_in(conditions) + self.slot_embedding.to(clean.dtype)
+        if history_kv is None:
+            memory_kv = self.memory_kv(torch.cat((clean.flatten(1, 2), condition_tokens), dim=1))
+        else:
+            memory_kv = torch.cat((history_kv, self.memory_kv(condition_tokens)), dim=1)
+        key, value = memory_kv.chunk(2, dim=-1)
+        seed = clean[:, -1]
+        if lead_embedding is not None:
+            seed = seed + lead_embedding[:, None].to(seed.dtype)
+        attention = F.scaled_dot_product_attention(self._heads(self.query(seed)),
+                                                  self._heads(key), self._heads(value), is_causal=False)
+        query = seed + self.cross_out(attention.transpose(1, 2).reshape_as(seed))
+        return query + self.query_mlp(query)
+
     def _next_background(self, history_b: Tensor, clean_last: Tensor, dt: Tensor) -> Tensor:
         # Form dimensionless history in the coordinate system of the last observed frame.
         # The three velocity means share a single velocity scale. Pressure has its own scale.
@@ -178,14 +194,7 @@ class CleanQueryModeRes(nn.Module):
             raise ValueError("history background statistics must be finite with positive scales")
 
         clean = self.clean_tokens(history_z)
-        clean_last = clean[:, -1]
-        condition_tokens = self.condition_in(conditions) + self.slot_embedding.to(clean.dtype)
-        memory = torch.cat((clean.flatten(1, 2), condition_tokens), dim=1)
-        key, value = self.memory_kv(memory).chunk(2, dim=-1)
-        attention = F.scaled_dot_product_attention(self._heads(self.query(clean_last)),
-                                                  self._heads(key), self._heads(value), is_causal=False)
-        query = clean_last + self.cross_out(attention.transpose(1, 2).reshape_as(clean_last))
-        query = query + self.query_mlp(query)
+        query = self.query_tokens(clean, conditions)
         rate = self.predict_latent_rate(query, history_z[:, -1]).float()
         dt = dt_ctu.float()
         last = history_z[:, -1].float()
@@ -194,5 +203,5 @@ class CleanQueryModeRes(nn.Module):
             previous = history_z[:, max(0, length - 2)].float()
             last = last + increment_factor * (last - previous)
         next_z = last + dt.view(-1, 1, 1, 1, 1) * rate
-        next_b = self._next_background(history_b, clean_last, dt) if predict_background else None
+        next_b = self._next_background(history_b, clean[:, -1], dt) if predict_background else None
         return next_z, next_b
