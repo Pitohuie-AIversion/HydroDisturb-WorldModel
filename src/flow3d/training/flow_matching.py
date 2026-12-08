@@ -135,6 +135,8 @@ def save_flow_matching(model, path, metadata):
         config["history_secant"] = False
     if model.dynamics.patch_size != 1:
         config["patch_size"] = model.dynamics.patch_size
+    if model.dynamics.spatiotemporal_depth != 1:
+        config["spatiotemporal_depth"] = model.dynamics.spatiotemporal_depth
     payload = {"format": FORMAT, "config": config, "metadata": metadata, "state_dict": model.state_dict()}
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=".fm-", delete=False) as f:

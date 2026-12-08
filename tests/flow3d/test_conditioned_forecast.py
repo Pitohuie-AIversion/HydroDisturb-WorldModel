@@ -32,6 +32,33 @@ def test_feedback_detach_preserves_forecast_and_blocks_second_lead_gradient_to_f
     assert all(torch.equal(a, b) for a, b in zip(*forecasts))
 
 
+def test_latent_only_rollout_persists_observed_background_and_preserves_feedback_gradient(monkeypatch):
+    model = ConditionedForecaster(8, width=16, patch_size=2)
+    z = torch.rand(1, 4, 8, 2, 2, 2, requires_grad=True)
+    b = torch.arange(24.).reshape(1, 4, 6) + 1
+
+    def unexpected_background(*args):
+        pytest.fail("latent-only rollout should skip the background prediction branch")
+
+    monkeypatch.setattr(model.dynamics, "_next_background", unexpected_background)
+    backgrounds, outputs = [], []
+    b_hook = model.conditions.register_forward_pre_hook(lambda module, args: backgrounds.append(args[2]))
+    z_hook = model.dynamics.register_forward_hook(lambda module, args, outputs_: outputs.append(outputs_[0]))
+    try:
+        fields, stats = model(z, b, [{"dt_phys_s": .1, "dt_ctu": .3}], [.3], 2, predict_background=False)
+    finally:
+        b_hook.remove()
+        z_hook.remove()
+
+    assert fields.shape == (1, 2, 8, 2, 2, 2)
+    assert stats is None
+    torch.testing.assert_close(backgrounds[0], b)
+    torch.testing.assert_close(backgrounds[1], torch.cat((b[:, 1:], b[:, -1:]), dim=1))
+    history_gradient, feedback_gradient = torch.autograd.grad(fields[:, 1].sum(), (z, outputs[0]))
+    assert history_gradient.count_nonzero() > 0
+    assert feedback_gradient.count_nonzero() > 0
+
+
 @pytest.mark.parametrize(("conditions", "missing"), [
     ({"dt_phys_s": 0.1}, "dt_ctu"),
     ({"dt_phys_s": 0.1, "dt_ctu": 0.7, "known_mask": {"dt_ctu": False}}, "dt_ctu"),
@@ -83,6 +110,17 @@ def test_checkpoint_restores_increment_factor_and_accepts_legacy_weights(tmp_pat
     for checkpoint, expected in ((restored, 4.75), (legacy, 5.)):
         pred, _ = forecast_latents(checkpoint, row, 0, 4, 2, "cpu")
         assert torch.equal(pred[1], torch.full_like(pred[1], expected))
+
+
+def test_checkpoint_keeps_full_latent_rate_update_at_the_first_lead(tmp_path):
+    model = ConditionedForecaster(8, width=16, update_rule="latent_rate")
+    path = tmp_path / "conditioned.pt"
+    save_forecaster(model, path)
+    restored, _ = load_forecaster(path)
+
+    z = torch.arange(4.0).view(1, 4, 1, 1, 1, 1).expand(-1, -1, 8, -1, -1, -1)
+    pred, _ = restored(z, torch.ones(1, 4, 6), [{"dt_ctu": .5, "dt_phys_s": .1}], [.3], 2)
+    torch.testing.assert_close(pred, z[:, -1:].expand_as(pred))
 
 
 @pytest.mark.parametrize(("main", "prefix"), [

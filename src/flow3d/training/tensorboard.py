@@ -18,6 +18,59 @@ if TYPE_CHECKING:
 DEFAULT_STEP_INTERVAL = 200
 
 
+def stage_tensorboard_tag(phase: str, tag: str) -> str:
+    """Add the phase prefix once, preserving the metric path."""
+    if phase not in ("stage1", "stage2"):
+        raise ValueError(f"Unknown TensorBoard phase: {phase}")
+    prefix = f"{phase}/"
+    while tag.startswith(prefix):
+        tag = tag[len(prefix):]
+    return prefix + tag
+
+
+def tensorboard_run_name(*, reynolds_number: int, model: str, stage: str, gpu_count: int,
+                         per_gpu_batch_size: int, predictor: tuple[int, int, int] | None = None) -> str:
+    fields = [f"Re{reynolds_number}", model, stage]
+    if predictor is not None:
+        depth, width, ffn_dim = predictor
+        fields.extend((f"{depth} {'layer' if depth == 1 else 'layers'}", f"width {width}", f"FFN {ffn_dim}"))
+    fields.extend((f"{gpu_count} {'GPU' if gpu_count == 1 else 'GPUs'}", f"batch {per_gpu_batch_size} per GPU"))
+    return " - ".join(fields)
+
+
+def allocate_tensorboard_run(parent_dir: str | Path, name: str) -> Path:
+    """Reserve the readable directory, numbering repeats without racing writers."""
+    parent = Path(parent_dir).resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    number = 1
+    while True:
+        run_dir = parent / (name if number == 1 else f"{name} - run {number:02d}")
+        try:
+            run_dir.mkdir()
+        except FileExistsError:
+            number += 1
+        else:
+            return run_dir
+
+
+class _StageWriter:
+    def __init__(self, writer, phase: str) -> None:
+        self._writer = writer
+        self._phase = phase
+
+    def add_scalar(self, tag, *args, **kwargs):
+        self._writer.add_scalar(stage_tensorboard_tag(self._phase, tag), *args, **kwargs)
+
+    def add_figure(self, tag, *args, **kwargs):
+        self._writer.add_figure(stage_tensorboard_tag(self._phase, tag), *args, **kwargs)
+
+    def flush(self):
+        self._writer.flush()
+
+    def close(self):
+        self._writer.close()
+
+
 _EPOCH_TAGS = {
     "train_loss": "train/loss",
     "train_loss_vel": "train/velocity_loss",
@@ -74,9 +127,10 @@ def render_frame_rmse(rows: Sequence[Mapping[str, Any]]):
 
 
 class Stage1TensorBoard(AbstractContextManager):
-    """A separate event directory for each invocation, including checkpoint branches."""
+    """Record metrics in a shared phase-aware run or a legacy invocation directory."""
 
-    def __init__(self, parent_dir: str | Path, head_name: str) -> None:
+    def __init__(self, parent_dir: str | Path, head_name: str, *,
+                 run_dir: str | Path | None = None, phase: str | None = None) -> None:
         try:
             from torch.utils.tensorboard import SummaryWriter
         except ModuleNotFoundError as exc:
@@ -87,11 +141,16 @@ class Stage1TensorBoard(AbstractContextManager):
                 "Install it with 'uv sync --locked --extra all' or pass --no-tensorboard."
             ) from exc
 
-        parent = Path(parent_dir).resolve()
-        parent.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        self.log_dir = Path(mkdtemp(dir=parent, prefix=f"{head_name}-{timestamp}-"))
-        self.writer = SummaryWriter(log_dir=str(self.log_dir), flush_secs=10)
+        if run_dir is not None:
+            self.log_dir = Path(run_dir).resolve()
+        else:
+            parent = Path(parent_dir).resolve()
+            parent.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            self.log_dir = Path(mkdtemp(dir=parent, prefix=f"{head_name}-{timestamp}-"))
+        self.phase = phase
+        writer = SummaryWriter(log_dir=str(self.log_dir), flush_secs=10)
+        self.writer = _StageWriter(writer, phase) if phase is not None else writer
         self.best_validation_loss = float("inf")
 
     def log_step(self, step: int, metrics: Flow3DTrainMetrics) -> None:
@@ -104,7 +163,7 @@ class Stage1TensorBoard(AbstractContextManager):
             self.writer.add_scalar("step/posterior_kl", metrics.kl_loss, step)
 
     def log_epoch(self, record: Mapping[str, Any]) -> None:
-        step = record["epoch"]
+        step = record["global_step"] if self.phase == "stage1" else record["epoch"]
         for key, tag in _EPOCH_TAGS.items():
             if key in record:
                 self.writer.add_scalar(tag, record[key], step)

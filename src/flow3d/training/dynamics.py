@@ -15,41 +15,61 @@ from flow3d.training.forecast import _sequence
 
 
 class ConditionedForecaster(nn.Module):
-    def __init__(self, channels, history_length=4, width=64, num_heads=4, *, increment_factor=1.0, patch_size=1):
+    def __init__(self, channels, history_length=4, width=64, num_heads=4, *,
+                 increment_factor=1.0, patch_size=1, spatiotemporal_depth=1, ffn_dim=None,
+                 update_rule="mode_res"):
         super().__init__()
         if not 1 <= history_length <= 4:
             raise ValueError("Clean/Query supports a history of one to four frames")
+        if update_rule not in ("mode_res", "latent_rate"):
+            raise ValueError("Clean/Query update_rule must be mode_res or latent_rate")
         self.channels = channels
         self.history_length = history_length
         self.width = width
         self.num_heads = num_heads
         self.increment_factor = validate_increment_factor(increment_factor)
+        self.update_rule = update_rule
         self.conditions = ConditionEncoder(dim=256)
         self.dynamics = CleanQueryModeRes(channels=channels, history_length=history_length,
-                                          width=width, num_heads=num_heads, condition_dim=256, patch_size=patch_size)
+                                          width=width, num_heads=num_heads, condition_dim=256, patch_size=patch_size,
+                                          spatiotemporal_depth=spatiotemporal_depth, ffn_dim=ffn_dim)
 
     def forward(self, z, b, conditions, origin_times_s, horizon, *, mixed_precision=False, increment_factor=None,
-                detach_feedback=False):
-        """Free rollout at a fixed issue time, optionally stopping gradients through predicted history."""
+                detach_feedback=False, predict_background: bool = True, feedback_background=None):
+        """Roll out at a fixed issue time, optionally supplying observed b for feedback."""
         if horizon < 1 or z.size(1) > self.history_length:
             raise ValueError("expected a positive horizon and a supported history length")
+        if feedback_background is not None and (
+            predict_background or feedback_background.shape != (z.size(0), horizon, b.size(-1))
+        ):
+            raise ValueError("Observed background feedback requires latent-only rollout and b[B,H,6]")
         factor = self.increment_factor if increment_factor is None else validate_increment_factor(increment_factor)
         dt = z.new_tensor([condition_cadence(row, "dt_ctu", required=True) for row in conditions])
         cadence_s = [condition_cadence(row, "dt_phys_s", required=True) for row in conditions]
         forecasts, statistics = [], []
         for lead in range(1, horizon + 1):
             times = [origin + lead * step for origin, step in zip(origin_times_s, cadence_s, strict=True)]
+            lead_factor = 1.0 if lead == 1 else factor
+            if self.update_rule == "latent_rate":
+                lead_factor = 0.0
             with torch.autocast(device_type=z.device.type, dtype=torch.bfloat16, enabled=mixed_precision):
                 tokens = self.conditions(conditions, z, b, origin_times_s=origin_times_s, target_times_s=times)
-                next_z, next_b = self.dynamics(z, b, tokens, dt, increment_factor=1.0 if lead == 1 else factor)
-            next_z, next_b = next_z.float(), next_b.float()
+                next_z, next_b = self.dynamics(z, b, tokens, dt, increment_factor=lead_factor,
+                                               predict_background=predict_background)
+            next_z = next_z.float()
             forecasts.append(next_z)
-            statistics.append(next_b)
+            if feedback_background is not None:
+                next_b = feedback_background[:, lead - 1]
+            elif next_b is None:
+                next_b = b[:, -1]
+            else:
+                next_b = next_b.float()
+                statistics.append(next_b)
             feedback_z = next_z.detach() if detach_feedback else next_z
             feedback_b = next_b.detach() if detach_feedback else next_b
             z = torch.cat((z, feedback_z[:, None]), dim=1)[:, -self.history_length:]
             b = torch.cat((b, feedback_b[:, None]), dim=1)[:, -self.history_length:]
-        return torch.stack(forecasts, dim=1), torch.stack(statistics, dim=1)
+        return torch.stack(forecasts, dim=1), torch.stack(statistics, dim=1) if predict_background else None
 
 
 def train_conditioned(train_sequences, *, history_length, rollout_steps, epochs, learning_rate, batch_size,

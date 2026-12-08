@@ -216,6 +216,14 @@ OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
 
 网格按 `(dz, dy, dx)` 填写。`grid.spacing_zyx_m` 是米制间距，`grid.spacing_zyx` 是除以圆柱直径后的无量纲间距。只填米制间距时，模型按 `grid.cylinder_diameter_m` 换算；两者都填时会校验一致性。Curl 和潜空间 probe 使用无量纲间距，SI 散度诊断使用米制间距。同一批次的样本必须在两套单位下各轴间距都一致。
 
+### TensorBoard 运行名和指标
+
+面板以一个实验对应一个运行目录，Stage 1 和 Stage 2 共用这个运行名。运行名由雷诺数、模型、训练阶段、预测器结构、GPU 数和每卡批量组成。例如 `Re350000 - DC-AE - Stage 1+2 - 2 layers - width 64 - FFN 256 - 1 GPU - batch 4 per GPU`。只训练 Stage 1 时写作 `Re350000 - DC-AE - Stage 1 - 1 GPU - batch 4 per GPU`。同一配置另起实验时，从第二次起追加 ` - run 02` 等序号。续训沿用原运行名。时间戳和随机后缀仅用于内部文件。
+
+指标保留原来的名字，固定加一次阶段前缀。例如训练损失为 `stage1/step/loss`，预测验证损失为 `stage2/validation/forecast_loss`，一步预测的中跨切片为 `stage2/step_ahead_1/midspan_xy`。不同实验用完全相同的 tag 记录同一指标，选中多个运行即可在同一图里比较。横轴统一为各阶段自己的优化器更新步数，Stage 1 的轮末指标按实际更新步数显示，Stage 2 从自己的第 0 步开始计数，续训继续累加本阶段的步数。
+
+当前 Re=350,000 的对比面板使用 `artifacts/dc-re350k-stage12/tensorboard_combined` 作为日志根目录。运行 `train_re350k_dc_pipeline.py` 或 `run_re350k_stage2_variant.py` 时，传入 `--tensorboard-dir artifacts/dc-re350k-stage12/tensorboard_combined` 即可在这个面板查看新实验。远程使用时转发端口 16007，再打开面板。 [Re=350,000 TensorBoard](http://localhost:16007)
+
 ### 用 TensorBoard 查看 Stage 1 训练
 
 默认 Stage 1 配置启用 TensorBoard。在仓库根目录运行训练，在另一个终端打开面板。
@@ -232,6 +240,10 @@ Images 页签的 `diagnostics/` 默认在首个验证点、每第 5 次验证及
 每次启动会在 `<save-dir>/tensorboard/` 下建立独立运行目录，完整路径也会写入 `training_summary.json`。图像以优化器更新数为横轴，逐帧和近壁分组数值也会保存在运行目录的 `diagnostics/` 下。续训时新目录先写入已有的 epoch 曲线，新的切片随续训验证点记录。可用 `--tensorboard-dir PATH` 指定父目录，或用 `--no-tensorboard` 关闭记录。
 
 对于按原生步号登记的 Re=350,000 MAISI 归档，`scripts/replay_stage1_diagnostics.py` 可逐轮重载阶段性检查点并补生成 PNG 和 TensorBoard 事件。传入 `--run-dir`、新建的 `--output-dir` 路径和 `--device cuda:0`。逐步曲线只使用原日志里实际写出的更新点。
+
+### 用 TensorBoard 查看联合 Stage 2 预测
+
+`scripts/train_re350k_joint_stage2.py` 在第 1 次及每 200 次优化器更新后，用当时的联合模型预测同一段验证流场。Images 页签的 `stage2/` 按预测步数展示中跨 XY、尾流 YZ 上的 CFD 真值、预测和误差，以及全场速度、全场压力、首层近壁速度的 RMSE 对比。对照沿用起报前最后一帧的空间分布，和模型预测使用相同的未来帧真实 `b`。训练标量和图片使用同一个写入间隔。
 
 ### 从已有 Stage 1 权重跑到多步流场预测
 

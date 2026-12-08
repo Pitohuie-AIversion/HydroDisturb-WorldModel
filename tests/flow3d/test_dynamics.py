@@ -6,7 +6,7 @@ from flow3d.models.dynamics import CleanQueryModeRes
 
 @pytest.fixture
 def example():
-    with torch.random.fork_rng():
+    with torch.random.fork_rng(devices=[]):
         torch.manual_seed(137)
         model = CleanQueryModeRes(channels=8, history_length=4, width=12, num_heads=3)
         z = torch.randn(2, 4, 8, 2, 2, 3)
@@ -26,8 +26,13 @@ def test_initial_step_matches_delta_and_persistence_at_all_history_lengths(examp
         torch.testing.assert_close(stats, b[:, -1])
 
 
-def test_clean_track_is_prefix_causal_and_query_reads_all_five_slots(example):
+@pytest.mark.parametrize("depth", [1, 6])
+def test_clean_track_is_prefix_causal_and_query_reads_all_five_slots(example, depth):
     model, z, b, conditions, dt = example
+    if depth > 1:
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(137)
+            model = CleanQueryModeRes(8, 4, 12, 3, spatiotemporal_depth=depth)
     # Open the initially zero output projection so the query's sensitivities are observable.
     with torch.no_grad():
         model.latent_rate[-1].weight[:8, :8] = torch.eye(8)
@@ -39,8 +44,10 @@ def test_clean_track_is_prefix_causal_and_query_reads_all_five_slots(example):
     pred, stats = model(z, b, conditions, dt)
     pred.square().sum().backward()
     assert conditions.grad.flatten(2).norm(dim=-1).min() > 0
-    assert model.temporal_qkv.weight.grad.norm() > 0
-    assert model.spatial.qkv.weight.grad.norm() > 0
+    assert len(model.spatiotemporal_blocks) == depth
+    for block in model.spatiotemporal_blocks:
+        assert block.temporal_qkv.weight.grad.norm() > 0
+        assert block.spatial.qkv.weight.grad.norm() > 0
     other, other_stats = model(z, b, -conditions, dt)
     assert not torch.allclose(other, pred)
     torch.testing.assert_close(other_stats, stats)
@@ -95,7 +102,7 @@ def test_conditioned_patch_projection_preserves_native_grid_and_checkpoint(tmp_p
     from flow3d.training.dynamics import ConditionedForecaster
     from flow3d.training.forecast import load_forecaster, save_forecaster
 
-    model = ConditionedForecaster(channels=4, width=12, num_heads=2, patch_size=2).eval()
+    model = ConditionedForecaster(channels=4, width=12, num_heads=2, patch_size=2, spatiotemporal_depth=6).eval()
     dynamics = model.dynamics
     history = torch.zeros(1, 4, 4, 4, 6, 8)
     assert dynamics.latent_in.kernel_size == dynamics.latent_in.stride == (2, 2, 2)
@@ -116,4 +123,33 @@ def test_conditioned_patch_projection_preserves_native_grid_and_checkpoint(tmp_p
     save_forecaster(model, checkpoint)
     restored, _ = load_forecaster(checkpoint)
     assert restored.dynamics.patch_size == 2
+    assert restored.dynamics.spatiotemporal_depth == 6
+    assert restored.dynamics.ffn_dim == 24
     torch.testing.assert_close(restored(*inputs)[0], expected)
+
+
+def test_conditioned_forecaster_uses_explicit_spatial_and_query_ffn_width(tmp_path):
+    from flow3d.training.dynamics import ConditionedForecaster
+    from flow3d.training.forecast import load_forecaster, save_forecaster
+
+    model = ConditionedForecaster(channels=256, width=64, num_heads=4, ffn_dim=256).eval()
+    dynamics = model.dynamics
+    spatial = dynamics.spatiotemporal_blocks[0].spatial
+    assert spatial.num_heads == 4
+    assert spatial.head_dim == 16
+    assert spatial.mlp[0].weight.shape == (256, 64)
+    assert spatial.mlp[3].weight.shape == (64, 256)
+    assert dynamics.query_mlp[1].weight.shape == (256, 64)
+    assert dynamics.query_mlp[3].weight.shape == (64, 256)
+
+    history = torch.randn(1, 4, 256, 1, 2, 2)
+    b = torch.ones(1, 4, 6)
+    inputs = (history, b, [{"dt_phys_s": 0.05, "dt_ctu": 0.1}], [0.15], 1)
+    checkpoint = tmp_path / "custom_ffn.pt"
+    save_forecaster(model, checkpoint)
+    restored, _ = load_forecaster(checkpoint)
+    assert restored.dynamics.ffn_dim == 256
+    with torch.inference_mode():
+        predicted, _ = model(*inputs)
+        torch.testing.assert_close(restored(*inputs)[0], predicted)
+    assert predicted.shape == (1, 1, 256, 1, 2, 2)

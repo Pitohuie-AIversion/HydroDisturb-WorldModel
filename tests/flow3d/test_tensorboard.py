@@ -118,6 +118,61 @@ def test_validation_diagnostics_reuse_forward_and_log_optimizer_steps(tmp_path):
         assert receipt["profile_native_steps"] == [11, 12, 13]
 
 
+def test_stage2_snapshot_writes_forecast_images_from_one_validation_pass(tmp_path):
+    from flow3d.models.heads import PhysicalReadout3D
+    from flow3d.training.forecast_diagnostics import write_forecast_snapshot
+
+    class Forecast(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ae = torch.nn.Module()
+            self.ae.readout = PhysicalReadout3D()
+            self.forward_modes = []
+
+        def forward(self, history, history_b, future_b, geometry, conditions, origin_s, *,
+                    amp, generator=None, matching_targets=None):
+            self.forward_modes.append(self.training)
+            normalized = torch.full_like(history[:, :2], 0.5)
+            return self.ae.readout(normalized, future_b, geometry[:, :1]), None
+
+    model = Forecast()
+    geometry = torch.ones(2, 4, 5, 6)
+    geometry[0, :, 2, 1] = 0
+    batch = {
+        "norm": torch.zeros(1, 6, 4, 4, 5, 6),
+        "b": torch.tensor([0., 0., 0., 0., 1., 1.]).expand(1, 6, 6),
+        "origin_s": torch.tensor([0.]),
+        "target_steps": torch.tensor([[1240, 1241]]),
+        "target_si": geometry[0].expand(1, 2, 4, 4, 5, 6),
+    }
+    step = 200
+    run_dir = tmp_path / "events" / "shared"
+    with Stage1TensorBoard(run_dir.parent, "joint", run_dir=run_dir, phase="stage1") as tb:
+        tb.log_epoch({"epoch": 1, "global_step": 308, "val_loss": 0.25})
+    with Stage1TensorBoard(run_dir.parent, "joint", run_dir=run_dir, phase="stage2") as tb:
+        result = write_forecast_snapshot(
+            tb.writer, step, model, [batch], geometry, {}, 4, (0.1, 0.1, 0.1),
+            device=torch.device("cpu"), amp=False, sample_seed=42,
+        )
+        tb.writer.add_scalar("validation/forecast_loss", result["val_loss"], step)
+
+    assert model.forward_modes == [False]
+    assert model.training
+    assert [row["target_native_step"] for row in result["per_lead"]] == [1240, 1241]
+    assert result["per_lead"][0]["forecast"]["pressure_rmse_pa"] == pytest.approx(0.5)
+    assert result["per_lead"][0]["persistence_same_b"]["pressure_rmse_pa"] == pytest.approx(1.0)
+    reader = events(tb.log_dir)
+    assert [event.step for event in reader.Scalars("stage1/validation/loss")] == [308]
+    assert [event.step for event in reader.Scalars("stage2/validation/forecast_loss")] == [step]
+    tags = {
+        *(f"stage2/step_ahead_{lead}/{cut}" for lead in (1, 2) for cut in ("midspan_xy", "wake_yz")),
+        "stage2/validation_rmse_by_forecast_step",
+    }
+    assert set(reader.Tags()["images"]) == tags
+    for tag in tags:
+        assert [event.step for event in reader.Images(tag)] == [step]
+
+
 def test_cli_resumes_checkpoint_history_once_in_separate_run(tmp_path, monkeypatch):
     path = Path(__file__).resolve().parents[2] / "scripts/train_stage1_flow3d.py"
     spec = importlib.util.spec_from_file_location("tensorboard_stage1_cli", path)

@@ -20,7 +20,7 @@ class FlowContext(NamedTuple):
     clean_last: Tensor
     keys: Tensor
     values: Tensor
-    next_b: Tensor
+    next_b: Tensor | None
 
 
 def straight_bridge(source: Tensor, target: Tensor, tau: Tensor) -> tuple[Tensor, Tensor]:
@@ -38,7 +38,7 @@ class FlowMatchingForecaster(nn.Module):
 
     def __init__(self, channels, history_length=4, width=64, num_heads=4, source_sigma=0.05, ode_steps=4,
                  candidate_conditions=False, structured_actions=False, history_secant=True, *,
-                 patch_size=1):
+                 patch_size=1, spatiotemporal_depth=1):
         super().__init__()
         if not 1 <= history_length <= 4 or not math.isfinite(source_sigma) or source_sigma <= 0:
             raise ValueError("flow matching needs 1–4 history frames and positive finite source noise")
@@ -56,7 +56,7 @@ class FlowMatchingForecaster(nn.Module):
         self.conditions = ConditionEncoder(dim=256, candidate_conditions=candidate_conditions,
                                           structured_actions=structured_actions)
         self.dynamics = CleanQueryModeRes(channels, history_length, width, num_heads, condition_dim=256,
-                                          patch_size=patch_size)
+                                          patch_size=patch_size, spatiotemporal_depth=spatiotemporal_depth)
         if candidate_conditions:
             self.history_clock = nn.Linear(1, width, bias=False)
             self.background_condition = nn.Linear(5 * width, width)
@@ -71,7 +71,7 @@ class FlowMatchingForecaster(nn.Module):
             return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
         return nullcontext()
 
-    def context(self, z, b, conditions, origin_times_s, lead, *, clean_input=None):
+    def context(self, z, b, conditions, origin_times_s, lead, *, clean_input=None, predict_background=True):
         if (z.ndim != 6 or b.shape != (*z.shape[:2], 6) or len(conditions) != z.shape[0]
                 or len(origin_times_s) != z.shape[0] or not isinstance(lead, int) or lead < 1):
             raise ValueError("expected a positive lead and matching batched historical z, b and conditions")
@@ -103,12 +103,12 @@ class FlowMatchingForecaster(nn.Module):
                 memory = torch.cat((clean.flatten(1, 2), slots), dim=1)
                 clean_last = b_features = clean[:, -1]
             keys, values = self.dynamics.memory_kv(memory).chunk(2, dim=-1)
-            next_b = self.dynamics._next_background(b, b_features, dt)
+            next_b = self.dynamics._next_background(b, b_features, dt).float() if predict_background else None
         last = z[:, -1].float()
         previous = z[:, -2].float() if z.shape[1] >= 2 else last
         increment = last - previous if self.history_secant else torch.zeros_like(last)
         return FlowContext(last, increment, clean_last, self.dynamics._heads(keys),
-                           self.dynamics._heads(values), next_b.float())
+                           self.dynamics._heads(values), next_b)
 
     def velocity(self, ctx: FlowContext, state: Tensor, tau: Tensor) -> Tensor:
         """The regressor sees history, known conditions, flow time and the current state only."""
@@ -126,11 +126,12 @@ class FlowMatchingForecaster(nn.Module):
         return ctx.last_increment + correction.float()
 
     def integrate(self, ctx, source):
+        """Advance with explicit first-order Euler. Code time tau equals 1 minus denoising time t."""
         state = source.float()
         for index in range(self.ode_steps):
             tau = state.new_full((len(state),), index / self.ode_steps)
             state = state + self.velocity(ctx, state, tau) / self.ode_steps
-        if not torch.isfinite(state).all() or not torch.isfinite(ctx.next_b).all():
+        if not torch.isfinite(state).all() or (ctx.next_b is not None and not torch.isfinite(ctx.next_b).all()):
             raise ValueError("nonfinite Mode-FM sample")
         return state
 

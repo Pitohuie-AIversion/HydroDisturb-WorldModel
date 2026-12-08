@@ -1,4 +1,4 @@
-"""Deterministic Clean/Query dynamics in the frozen encoder's latent coordinates."""
+"""Deterministic Clean/Query dynamics in the encoder's latent coordinates."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import torch
 from torch import Tensor, nn
 import torch.nn.functional as F
 
-from .spatial_transformer import SinusoidalPosEmb3D, SpatialTransformerBlock3D
+from .spatial_transformer import SinusoidalPosEmb3D
+from .spatiotemporal_transformer import SpatiotemporalTransformerBlock
 
 
 def validate_increment_factor(value: float) -> float:
@@ -20,17 +21,18 @@ def validate_increment_factor(value: float) -> float:
 
 
 class CleanQueryModeRes(nn.Module):
-    """A single spatial/causal temporal Clean block and an unmasked next-frame Query.
+    """A spatiotemporal Clean stack and an unmasked next-frame Query.
 
     The encoder supplies z[B,L,C,Z,Y,X], SI background statistics b[B,L,6] and
     five known condition tokens [B,5,condition_dim]. dt_ctu[B] is the positive
-    trajectory cadence in convective time units. Returns z[B,C,Z,Y,X], b[B,6].
+    trajectory cadence in convective time units. The returned background is None
+    when prediction is disabled.
     """
 
     def __init__(self, channels: int = 256, history_length: int = 4, width: int = 64,
                  num_heads: int = 4, condition_dim: int = 256,
                  scale_floor_uvw: float = 1e-6, scale_floor_p: float = 1e-6, *,
-                 patch_size: int = 1):
+                 patch_size: int = 1, spatiotemporal_depth: int = 1, ffn_dim: int | None = None):
         super().__init__()
         if channels < 1 or history_length < 1 or condition_dim < 1:
             raise ValueError("positive channels and condition_dim and history_length >= 1 required")
@@ -40,29 +42,35 @@ class CleanQueryModeRes(nn.Module):
             raise ValueError("velocity and pressure scale floors must be finite and positive")
         if type(patch_size) is not int or patch_size < 1:
             raise ValueError("patch_size must be a positive integer")
+        if type(spatiotemporal_depth) is not int or spatiotemporal_depth < 1:
+            raise ValueError("spatiotemporal_depth must be a positive integer")
+        if ffn_dim is not None and (type(ffn_dim) is not int or ffn_dim < 1):
+            raise ValueError("ffn_dim must be a positive integer")
         self.channels = channels
         self.history_length = history_length
         self.width = width
         self.num_heads = num_heads
         self.condition_dim = condition_dim
         self.patch_size = patch_size
+        self.spatiotemporal_depth = spatiotemporal_depth
+        self.ffn_dim = 2 * width if ffn_dim is None else ffn_dim
         self.register_buffer("scale_floors", torch.tensor([scale_floor_uvw, scale_floor_p], dtype=torch.float32))
 
         self.latent_in = self.make_latent_projection()
         self.spatial_pos = SinusoidalPosEmb3D(width)
         self.time_pos = nn.Parameter(torch.empty(history_length, width))
-        self.spatial = SpatialTransformerBlock3D(width, num_heads, 2 * width)
-        self.temporal_norm = nn.LayerNorm(width)
-        self.temporal_qkv = nn.Linear(width, 3 * width)
-        self.temporal_out = nn.Linear(width, width)
+        self.spatiotemporal_blocks = nn.ModuleList(
+            SpatiotemporalTransformerBlock(width, num_heads, ffn_dim=self.ffn_dim)
+            for _ in range(spatiotemporal_depth)
+        )
 
         self.condition_in = nn.Linear(condition_dim, width)
         self.slot_embedding = nn.Parameter(torch.empty(5, width))
         self.query = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, width))
         self.memory_kv = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width))
         self.cross_out = nn.Linear(width, width)
-        self.query_mlp = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width),
-                                       nn.GELU(), nn.Linear(2 * width, width))
+        self.query_mlp = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, self.ffn_dim),
+                                       nn.GELU(), nn.Linear(self.ffn_dim, width))
         self.latent_rate = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, channels * patch_size**3))
         self.background_rate = nn.Sequential(nn.Linear(width + 6 * history_length, width),
                                              nn.GELU(), nn.Linear(width, 6))
@@ -107,7 +115,7 @@ class CleanQueryModeRes(nn.Module):
 
     def clean_tokens(self, history_z: Tensor, *, frame_slots: Tensor | None = None,
                      physical_time_embedding: Tensor | None = None) -> Tensor:
-        """Encode each frame's spatial tokens and optional condition slots, then its causal history."""
+        """Encode spatial tokens and optional condition slots through the Clean stack."""
         if (history_z.ndim != 6 or not 1 <= history_z.shape[1] <= self.history_length
                 or history_z.shape[2] != self.channels):
             raise ValueError("expected history_z[B,L,channels,Z,Y,X] with 1 <= L <= history_length")
@@ -123,15 +131,9 @@ class CleanQueryModeRes(nn.Module):
             if physical_time_embedding.shape != (batch, length, self.width):
                 raise ValueError("expected a physical time embedding for each frame")
             tokens = tokens + physical_time_embedding.to(tokens.dtype)[:, :, None]
-        count = tokens.shape[2]
-        tokens = self.spatial(tokens.reshape(batch * length, count, self.width))
-        tokens = tokens.reshape(batch, length, count, self.width).transpose(1, 2)
-        timeline = tokens.reshape(batch * count, length, self.width) + self.time_pos[-length:].to(tokens.dtype)
-        q, k, v = self.temporal_qkv(self.temporal_norm(timeline)).chunk(3, dim=-1)
-        attended = F.scaled_dot_product_attention(self._heads(q), self._heads(k), self._heads(v),
-                                                  is_causal=True)
-        timeline = timeline + self.temporal_out(attended.transpose(1, 2).reshape_as(timeline))
-        return timeline.reshape(batch, count, length, self.width).transpose(1, 2)
+        for index, block in enumerate(self.spatiotemporal_blocks):
+            tokens = block(tokens, self.time_pos[-length:] if index == 0 else None)
+        return tokens
 
     def _next_background(self, history_b: Tensor, clean_last: Tensor, dt: Tensor) -> Tensor:
         # Form dimensionless history in the coordinate system of the last observed frame.
@@ -160,7 +162,8 @@ class CleanQueryModeRes(nn.Module):
         return torch.cat((next_means, next_scales), dim=-1)
 
     def forward(self, history_z: Tensor, history_b: Tensor, conditions: Tensor,
-                dt_ctu: Tensor, *, increment_factor: float = 1.0) -> tuple[Tensor, Tensor]:
+                dt_ctu: Tensor, *, increment_factor: float = 1.0,
+                predict_background: bool = True) -> tuple[Tensor, Tensor | None]:
         increment_factor = validate_increment_factor(increment_factor)
         if history_z.ndim != 6:
             raise ValueError("expected history_z[B,L,channels,Z,Y,X]")
@@ -186,10 +189,10 @@ class CleanQueryModeRes(nn.Module):
         rate = self.predict_latent_rate(query, history_z[:, -1]).float()
         dt = dt_ctu.float()
         last = history_z[:, -1].float()
-        # At fixed cadence dt, dt * the observed secant rate equals this last increment.
-        previous = history_z[:, max(0, length - 2)].float()
-        increment = last - previous
-        if increment_factor != 1.0:
-            increment = increment * increment_factor
-        next_z = last + increment + dt.view(-1, 1, 1, 1, 1) * rate
-        return next_z, self._next_background(history_b, clean_last, dt)
+        if increment_factor != 0.0:
+            # At fixed cadence dt, dt * the observed secant rate equals this last increment.
+            previous = history_z[:, max(0, length - 2)].float()
+            last = last + increment_factor * (last - previous)
+        next_z = last + dt.view(-1, 1, 1, 1, 1) * rate
+        next_b = self._next_background(history_b, clean_last, dt) if predict_background else None
+        return next_z, next_b

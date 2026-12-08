@@ -184,10 +184,14 @@ def save_forecaster(model: nn.Module, path: str | Path, *, metadata: dict | None
 
         if not isinstance(model, ConditionedForecaster):
             raise ValueError("unsupported forecaster type")
-        payload.update(format="flow3d.mode_res.clean_query.v1", width=model.width, num_heads=model.num_heads,
-                       increment_factor=model.increment_factor)
+        payload.update(format="flow3d.mode_res.clean_query.v2", width=model.width, num_heads=model.num_heads,
+                       increment_factor=model.increment_factor, spatiotemporal_depth=model.dynamics.spatiotemporal_depth)
         if model.dynamics.patch_size != 1:
             payload["patch_size"] = model.dynamics.patch_size
+        if model.dynamics.ffn_dim != 2 * model.width:
+            payload["ffn_dim"] = model.dynamics.ffn_dim
+        if model.update_rule != "mode_res":
+            payload["update_rule"] = model.update_rule
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as temp:
         temp_path = Path(temp.name)
@@ -205,12 +209,15 @@ def load_forecaster(
     payload = torch.load(path, weights_only=True, map_location="cpu")
     if payload.get("format") == _FORMAT:
         model = ModeResForecaster(payload["channels"], payload["history_length"])
-    elif payload.get("format") == "flow3d.mode_res.clean_query.v1":
+    elif payload.get("format") == "flow3d.mode_res.clean_query.v2":
         from flow3d.training.dynamics import ConditionedForecaster
 
         model = ConditionedForecaster(payload["channels"], payload["history_length"], payload["width"],
                                       payload["num_heads"], increment_factor=payload.get("increment_factor", 1.0),
-                                      patch_size=payload.get("patch_size", 1))
+                                      patch_size=payload.get("patch_size", 1),
+                                      spatiotemporal_depth=payload["spatiotemporal_depth"],
+                                      ffn_dim=payload.get("ffn_dim"),
+                                      update_rule=payload.get("update_rule", "mode_res"))
     else:
         raise ValueError("unsupported Mode-Res checkpoint format")
     model.load_state_dict(payload["state_dict"], strict=True)

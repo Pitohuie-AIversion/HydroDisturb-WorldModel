@@ -744,7 +744,7 @@ else:
         def __init__(
             self,
             encoder: DCAE3DEncoder,
-            spatial_transformer: SpatialTransformer3D,
+            spatial_transformer: SpatialTransformer3D | nn.Identity,
             latent_norm: LatentNorm3D,
             decoder: DCAE3DDecoder,
             head: DirectFieldHead3D | VectorPotentialCurlHead3D,
@@ -827,19 +827,21 @@ else:
                 num_refine_blocks=int(enc_cfg.get("num_refine_blocks", 1)),
             )
 
-            spatial_transformer = SpatialTransformer3D(
-                dim=int(st_cfg.get("embed_dim", latent_channels)),
-                depth=int(st_cfg.get("depth", 1)),
-                num_heads=int(st_cfg.get("num_heads", 8)),
-                mlp_dim=int(st_cfg.get("mlp_dim", 1024)),
-                dropout=float(st_cfg.get("dropout", 0.0)),
-                pos_mode=str(st_cfg.get("pos_encoding", "sincos3d")),
-                # Archived v1 configs predate this key and use a learned terminal LayerNorm.
-                output_norm=st_cfg.get(
-                    "output_norm",
-                    "legacy_layer_norm" if cfg.get("latent_contract_version") == "latent.flow3d.v1" else "none",
-                ),
-            )
+            spatial_transformer = nn.Identity()
+            if st_cfg.get("enabled", True):
+                spatial_transformer = SpatialTransformer3D(
+                    dim=int(st_cfg.get("embed_dim", latent_channels)),
+                    depth=int(st_cfg.get("depth", 1)),
+                    num_heads=int(st_cfg.get("num_heads", 8)),
+                    mlp_dim=int(st_cfg.get("mlp_dim", 1024)),
+                    dropout=float(st_cfg.get("dropout", 0.0)),
+                    pos_mode=str(st_cfg.get("pos_encoding", "sincos3d")),
+                    # Archived v1 configs predate this key and use a learned terminal LayerNorm.
+                    output_norm=st_cfg.get(
+                        "output_norm",
+                        "legacy_layer_norm" if cfg.get("latent_contract_version") == "latent.flow3d.v1" else "none",
+                    ),
+                )
 
             latent_norm = LatentNorm3D(
                 channels=latent_channels,
