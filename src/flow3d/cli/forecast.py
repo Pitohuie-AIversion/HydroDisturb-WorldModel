@@ -218,6 +218,8 @@ def run(args, device):
     options = {}
     if args.model == "clean-query":
         trainer = train_conditioned
+        if cache.contract.get("codec") == "maisi":
+            options["patch_size"] = 2
         if args.increment_factor is not None:
             options["increment_factor"] = args.increment_factor
     model, training = trainer(

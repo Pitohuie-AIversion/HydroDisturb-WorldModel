@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Production Stage 1 Training Entrypoint for FlowWorld-3D (R3).
 
-Trains the 3D DC-AE Autoencoder on certified multi-Re CFD trajectories
+Trains a Stage 1 codec on certified multi-Re CFD trajectories
 using the available compute resources, physics losses, and atomic checkpoints.
 """
 
@@ -37,7 +37,7 @@ from flow3d.models import (
     torch_available,
 )
 from flow3d.training.trainer import Flow3DStage1Trainer
-from flow3d.training.tensorboard import Stage1TensorBoard
+from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, Stage1TensorBoard
 from flow3d.training.artifact import build_stage1_contract, configure_stage1_resume
 from stage1.io.checkpoint import CheckpointManager, sha256_json
 
@@ -69,7 +69,7 @@ def set_seed(seed: int) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="FlowWorld-3D Stage 1 3D DC-AE Production Training with Elastic Multi-GPU"
+        description="FlowWorld-3D Stage 1 codec training"
     )
     parser.add_argument(
         "--config",
@@ -95,6 +95,14 @@ def parse_args() -> argparse.Namespace:
                         help="Write TensorBoard scalars (default: training.tensorboard in config)")
     parser.add_argument("--tensorboard-dir", type=Path,
                         help="Enable TensorBoard and put the new run under this directory (default: SAVE_DIR/tensorboard)")
+    parser.add_argument(
+        "--tensorboard-step-every", type=int,
+        help=f"Log training scalars every N optimizer updates (default {DEFAULT_STEP_INTERVAL})",
+    )
+    parser.add_argument(
+        "--tensorboard-diagnostics-every", type=int,
+        help="Log images on the first and every Nth validation, plus the final planned epoch (default 5, 0 disables)",
+    )
     parser.add_argument(
         "--save-dir",
         type=str,
@@ -308,7 +316,8 @@ def main() -> None:
     configure_elastic_hardware(plan)
 
     logger.info("=" * 70)
-    logger.info("FlowWorld-3D Stage 1 (3D DC-AE) Training Pipeline Initialized")
+    codec_name = "maisi" if cfg.get("codec") == "maisi" else "dcae3d"
+    logger.info("FlowWorld-3D Stage 1 codec: %s", codec_name)
     logger.info("=" * 70)
     logger.info(f"Hardware Plan: Strategy={plan.strategy}, Active GPUs={plan.active_gpus}/{plan.detected_gpus}")
     logger.info(f"Devices: {plan.devices}, Primary Device: {plan.primary_device}")
@@ -322,19 +331,8 @@ def main() -> None:
     logger.info(
         f"CPU threads: {plan.cpu_threads_total}, workers per DataLoader: {num_workers}, global batch: {batch_size}"
     )
-    logger.info(
-        f"Model Head: {cfg.get('head', {}).get('type')} "
-        f"(potential={cfg.get('head', {}).get('use_potential_branch', False)}, "
-        f"edge_order1={cfg.get('head', {}).get('edge_order1', True)}), "
-        f"Latent Norm: {cfg.get('latent_norm', {}).get('type')}"
-    )
-    logger.info(
-        f"Loss Weights: recon={cfg.get('loss', {}).get('reconstruction_weight', 1.0)}, "
-        f"press={cfg.get('loss', {}).get('pressure_weight', 1.0)}, "
-        f"div={cfg.get('loss', {}).get('divergence_weight', 0.0)}, "
-        f"coulomb={cfg.get('loss', {}).get('coulomb_gauge_weight', 0.01)}, "
-        f"harm={cfg.get('loss', {}).get('harmonic_laplacian_weight', 0.01)}"
-    )
+    logger.info("Model head: %s", cfg.get("head", {}).get("type", "head_a"))
+    logger.info("Configured loss weights: %s", cfg.get("loss", {}))
     logger.info(f"Epochs: {epochs}, Learning Rate: {learning_rate}, AMP: {use_amp} ({amp_dtype})")
     logger.info(f"Save Directory: {save_dir.resolve()}")
 
@@ -411,7 +409,7 @@ def main() -> None:
     # 6. Checkpoint Manager & Resuming
     ckpt_mgr = CheckpointManager(
         save_dir=save_dir,
-        model_name=f"dcae3d_{cfg.get('head', {}).get('type', 'stage1')}",
+        model_name=f"{codec_name}_{cfg.get('head', {}).get('type', 'stage1')}",
         contract=build_stage1_contract(cfg, split_identity, Path(args.dataset_dir)),
     )
 
@@ -441,12 +439,26 @@ def main() -> None:
 
     tb_enabled = args.tensorboard
     if tb_enabled is None:
-        tb_enabled = args.tensorboard_dir is not None or train_cfg.get("tensorboard", False)
+        tb_enabled = (args.tensorboard_dir is not None or bool(args.tensorboard_diagnostics_every)
+                      or train_cfg.get("tensorboard", False))
+    step_interval = args.tensorboard_step_every
+    if step_interval is None:
+        step_interval = int(train_cfg.get("tensorboard_step_every", DEFAULT_STEP_INTERVAL))
+    diagnostic_interval = args.tensorboard_diagnostics_every
+    if diagnostic_interval is None:
+        diagnostic_interval = int(train_cfg.get("tensorboard_diagnostics_every", 5))
+    if step_interval <= 0 or diagnostic_interval < 0:
+        raise ValueError("TensorBoard step interval must be positive and diagnostics interval nonnegative")
     tb = None
     if tb_enabled:
         parent = args.tensorboard_dir or save_dir / "tensorboard"
         tb = Stage1TensorBoard(parent, cfg.get("head", {}).get("type", "stage1"))
         logger.info("TensorBoard run: %s", tb.log_dir)
+    first_logged_step = trainer.global_step + 1
+
+    def log_step(step, metrics):
+        if step == first_logged_step or step % step_interval == 0:
+            tb.log_step(step, metrics)
 
     def log_epoch(record: dict[str, Any]) -> None:
         ep = record["epoch"]
@@ -481,7 +493,9 @@ def main() -> None:
             eval_interval=eval_interval,
             save_interval=save_interval,
             log_callback=log_epoch,
-            step_callback=tb.log_step if tb is not None else None,
+            step_callback=log_step if tb is not None else None,
+            diagnostic_interval=diagnostic_interval if tb is not None else 0,
+            diagnostic_callback=tb.log_diagnostics if tb is not None else None,
         )
 
     total_train_sec = round(time.perf_counter() - t_train0, 2)
@@ -514,6 +528,8 @@ def main() -> None:
         "split_identity": split_identity if train_cfg.get("split_sha256") else None,
         "split_identity_status": "verified" if train_cfg.get("split_sha256") else "unverified_legacy",
         "tensorboard_log_dir": str(tb.log_dir) if tb is not None else None,
+        "tensorboard_step_every": step_interval if tb is not None else None,
+        "tensorboard_diagnostics_every": diagnostic_interval if tb is not None else None,
         "history": history,
     }
     summary_path.write_text(json.dumps(summary_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

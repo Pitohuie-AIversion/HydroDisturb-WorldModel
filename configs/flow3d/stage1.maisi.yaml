@@ -1,0 +1,87 @@
+schema_version: flow3d.stage1.v1
+normalizer_version: normalizer.flow3d.si.v2
+latent_contract_version: latent.flow3d.maisi.v1
+codec: maisi
+
+grid:
+  spatial_shape_zyx: [64, 96, 192]
+  spacing_zyx: [0.0625, 0.0625, 0.0625]
+  spacing_zyx_m: [0.01875, 0.01875, 0.01875]
+  cylinder_diameter_m: 0.3
+
+normalizer:
+  scale_floor_uvw: 0.000001
+  scale_floor_p: 0.000001
+
+maisi:
+  spatial_dims: 3
+  in_channels: 6
+  out_channels: 4
+  latent_channels: 4
+  num_channels: [64, 128, 256]
+  num_res_blocks: [2, 2, 2]
+  norm_num_groups: 32
+  norm_eps: 0.000001
+  attention_levels: [false, false, false]
+  with_encoder_nonlocal_attn: false
+  with_decoder_nonlocal_attn: false
+  use_checkpointing: false
+  use_convtranspose: false
+  num_splits: 1
+  norm_float16: false
+  save_mem: false
+
+head:
+  type: head_a
+  helmholtz_projection: false
+
+loss:
+  reconstruction_weight: 1.0
+  pressure_weight: 1.0
+  divergence_weight: 0.01
+  kl_weight: 0.0001
+
+runtime:
+  num_gpus: 1
+  strategy: auto
+  per_gpu_batch_size: 1
+  cpu_threads: 16
+  dataloader_workers_per_gpu: 0
+  num_workers: 0
+  pin_memory: true
+  non_blocking: true
+  persistent_workers: false
+  train_include_phys_field: false
+  allow_tf32: false
+  cudnn_benchmark: false
+  amp_dtype: bf16
+
+training:
+  tensorboard: true
+  tensorboard_diagnostics_every: 1
+  min_epochs: 60
+  max_epochs: 250
+  scheduler: warmup_plateau
+  warmup_epochs: 8
+  warmup_start_lr: 0.00001
+  learning_rate: 0.0002
+  plateau_factor: 0.5
+  plateau_patience: 12
+  plateau_threshold: 0.001
+  min_lr: 0.000005
+  early_stop_patience: 30
+  early_stop_threshold: 0.005
+  ema: true
+  ema_decay: 0.995
+  weight_decay: 0.0001
+  betas: [0.9, 0.95]
+  clip_grad_norm: 1.0
+  eval_interval: 1
+  save_interval: 10
+  save_dir: checkpoints/stage1-maisi
+  split_strategy: temporal_block
+  purge_gap_frames: 4
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+  amp_dtype: bf16

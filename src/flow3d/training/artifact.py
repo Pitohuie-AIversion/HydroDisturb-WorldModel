@@ -37,11 +37,20 @@ def build_stage1_contract(
     if len(shapes) != 1:
         raise CheckpointContractError("Stage 1 cache requires one common spatial grid")
     spatial_shape = shapes.pop()
-    encoder = config.get("encoder", {})
-    reduction = int(encoder.get("downsample_factor", 8))
-    channels = int(encoder.get("latent_channels", 256))
-    if reduction != 8 or channels <= 0 or any(n <= 0 or n % reduction for n in spatial_shape):
-        raise CheckpointContractError("grid cannot be encoded by the configured three 2x downsampling stages")
+    codec_identity = {}
+    if config.get("codec") == "maisi":
+        from flow3d.models.maisi import maisi_latent_layout
+
+        channels, reduction = maisi_latent_layout(config)
+        codec_identity = {"codec": "maisi", "latent_representation": "posterior_mean"}
+    else:
+        encoder = config.get("encoder", {})
+        reduction = int(encoder.get("downsample_factor", 8))
+        channels = int(encoder.get("latent_channels", 256))
+    if channels <= 0 or reduction <= 0:
+        raise CheckpointContractError("codec channels and downsampling factor must be positive")
+    if any(n <= 0 or n % reduction for n in spatial_shape):
+        raise CheckpointContractError(f"grid {spatial_shape} must be positive and divisible by {reduction}")
     normalizer = Flow3DNormalizer()
     if config.get("normalizer_version", SI_NORMALIZER_VERSION) != normalizer.version:
         raise CheckpointContractError("unsupported Stage 1 normalizer_version for SI export")
@@ -49,7 +58,11 @@ def build_stage1_contract(
         "schema_version", "latent_contract_version", "grid", "encoder", "spatial_transformer",
         "decoder", "head", "latent_norm", "normalizer", "probe",
     )
+    model_config = {key: config.get(key) for key in model_sections}
+    if codec_identity:
+        model_config.update(codec_identity, maisi=config.get("maisi"))
     return {
+        **codec_identity,
         "schema_version": 1,
         "latent_layout": "B,T,C,Z,Y,X",
         "latent_shape": [channels, *(n // reduction for n in spatial_shape)],
@@ -57,7 +70,7 @@ def build_stage1_contract(
         "normalizer_version": normalizer.version,
         "normalization": {"scale_floor_uvw": normalizer.scale_floor_uvw, "scale_floor_p": normalizer.scale_floor_p},
         "latent_contract_version": config.get("latent_contract_version", "latent.flow3d.v2"),
-        "model_config_sha256": sha256_json({key: config.get(key) for key in model_sections}),
+        "model_config_sha256": sha256_json(model_config),
         "dataset_manifest_sha256": sha256_bytes(manifest),
         "split_sha256": sha256_json(split_identity),
         "weight_source": "ema" if config.get("training", {}).get("ema", False) else "raw",

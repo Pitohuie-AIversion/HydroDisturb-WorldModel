@@ -73,6 +73,24 @@ def test_freeze_selected_weights_binds_actual_grid_and_preserves_original(tmp_pa
     assert {p.name: sha256_file(p) for p in original.save_dir.iterdir()} == original_files
 
 
+def test_maisi_contract_binds_native_shape_and_posterior_representation(tmp_path):
+    data, _, _, split = source_run(tmp_path)
+    config = {"codec": "maisi", "maisi": {"num_channels": [32, 64, 128], "latent_channels": 4}}
+    contract = build_stage1_contract(config, split, data)
+    assert contract["codec"] == "maisi"
+    assert contract["latent_representation"] == "posterior_mean"
+    assert contract["latent_shape"] == [4, 2, 4, 6]
+
+    config["maisi"]["num_channels"] = [64, 128, 256]
+    wider = build_stage1_contract(config, split, data)
+    assert wider["latent_shape"] == contract["latent_shape"]
+    assert wider["model_config_sha256"] != contract["model_config_sha256"]
+
+    config["maisi"]["num_channels"] = [32, 64, 128, 256, 512]
+    with pytest.raises(CheckpointContractError, match="divisible by 16"):
+        build_stage1_contract(config, split, data)
+
+
 @pytest.mark.parametrize("change", ["split", "missing_digest", "file", "manifest", "pointer", "empty_pointer_digest"])
 def test_freeze_rejects_unverified_training_or_source(tmp_path, change):
     data, manager, _, split = source_run(tmp_path, legacy=change == "missing_digest", record_split=change != "missing_digest")

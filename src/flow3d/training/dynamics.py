@@ -15,7 +15,7 @@ from flow3d.training.forecast import _sequence
 
 
 class ConditionedForecaster(nn.Module):
-    def __init__(self, channels, history_length=4, width=64, num_heads=4, *, increment_factor=1.0):
+    def __init__(self, channels, history_length=4, width=64, num_heads=4, *, increment_factor=1.0, patch_size=1):
         super().__init__()
         if not 1 <= history_length <= 4:
             raise ValueError("Clean/Query supports a history of one to four frames")
@@ -26,7 +26,7 @@ class ConditionedForecaster(nn.Module):
         self.increment_factor = validate_increment_factor(increment_factor)
         self.conditions = ConditionEncoder(dim=256)
         self.dynamics = CleanQueryModeRes(channels=channels, history_length=history_length,
-                                          width=width, num_heads=num_heads, condition_dim=256)
+                                          width=width, num_heads=num_heads, condition_dim=256, patch_size=patch_size)
 
     def forward(self, z, b, conditions, origin_times_s, horizon, *, mixed_precision=False, increment_factor=None,
                 detach_feedback=False):
@@ -53,7 +53,7 @@ class ConditionedForecaster(nn.Module):
 
 
 def train_conditioned(train_sequences, *, history_length, rollout_steps, epochs, learning_rate, batch_size,
-                      seed, device, width=64, increment_factor=1.0):
+                      seed, device, width=64, increment_factor=1.0, patch_size=1):
     if min(history_length, rollout_steps, epochs, batch_size) < 1 or learning_rate <= 0:
         raise ValueError("positive history, rollout steps, epochs, batch size, and learning rate are required")
     device = torch.device(device)
@@ -73,7 +73,7 @@ def train_conditioned(train_sequences, *, history_length, rollout_steps, epochs,
     if not windows:
         raise ValueError("no contiguous train window is long enough")
     model = ConditionedForecaster(segments[0][0].size(1), history_length, width,
-                                  increment_factor=increment_factor).to(device)
+                                  increment_factor=increment_factor, patch_size=patch_size).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-3)
     effective_lengths = sorted({1, min(2, history_length), history_length})
     epoch_history = []
@@ -118,6 +118,7 @@ def train_conditioned(train_sequences, *, history_length, rollout_steps, epochs,
         "model": "clean_query_mode_res", "model_width": width, "condition_width": 256,
         "num_heads": model.num_heads, "history_length": history_length, "rollout_steps": rollout_steps,
         "increment_factor": model.increment_factor,
+        **({"patch_size": patch_size} if patch_size != 1 else {}),
         "epochs": epochs, "seed": seed, "batch_size": batch_size, "learning_rate": learning_rate,
         "train_segments": len(segments), "train_windows": len(windows), "history": epoch_history,
         "b_rule": "learned_history_only", "context_noise_std": 0.01, "effective_history_lengths": effective_lengths,

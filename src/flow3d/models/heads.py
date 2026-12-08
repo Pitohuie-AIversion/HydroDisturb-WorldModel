@@ -47,14 +47,14 @@ _DEFAULT_SPACING_OVER_D = resolve_grid_spacings({})[0]
 
 def _trainer_shard_output(output: Mapping[str, Any], phase: Literal["train", "validation"]) -> dict[str, Any]:
     """Select references before gathering, keeping the original tensors and autograd graph."""
-    probe = {"probe": output["probe"]} if output.get("probe") is not None else {}
+    optional = {key: output[key] for key in ("probe", "kl_loss") if output.get(key) is not None}
     if phase == "validation":
-        return {"norm_fields": output["norm_fields"], "phys_fields": output["phys_fields"], **probe}
+        return {"norm_fields": output["norm_fields"], "phys_fields": output["phys_fields"], **optional}
     if phase != "train":
         raise ValueError(f"unknown trainer phase {phase!r}")
     aux = output["head_aux"]
     losses = ("div_loss", "coulomb_gauge_loss", "harmonic_laplacian_loss")
-    return {"norm_fields": output["norm_fields"], "head_aux": {key: aux[key] for key in losses if key in aux}, **probe}
+    return {"norm_fields": output["norm_fields"], "head_aux": {key: aux[key] for key in losses if key in aux}, **optional}
 
 
 def _require_torch() -> None:
@@ -470,6 +470,8 @@ else:
             helmholtz_iters: int = 20,
             helmholtz_omega: float = 0.8,
             helmholtz_method: str = "cg",
+            *,
+            project_features: bool = True,
         ) -> None:
             super().__init__()
             self.in_channels = int(in_channels)
@@ -477,7 +479,9 @@ else:
             self.helmholtz_iters = int(helmholtz_iters)
             self.helmholtz_omega = float(helmholtz_omega)
             self.helmholtz_method = str(helmholtz_method)
-            self.proj = nn.Conv3d(self.in_channels, 4, kernel_size=3, padding=1)
+            if not project_features and self.in_channels != 4:
+                raise ValueError("Head-A without a feature projection requires four input channels")
+            self.proj = nn.Conv3d(self.in_channels, 4, kernel_size=3, padding=1) if project_features else nn.Identity()
 
         def forward(
             self,
@@ -735,7 +739,7 @@ else:
                 return self.module(*args, **kwargs)
 
     class Flow3DStage1Autoencoder(nn.Module):
-        """Composite Stage 1 pipeline: Encoder -> SpatialTransformer3D -> LatentNorm3D -> Decoder -> Head -> Readout."""
+        """Flow3D Stage 1 codec interface and the default DC-AE implementation."""
 
         def __init__(
             self,
@@ -768,6 +772,14 @@ else:
 
         @classmethod
         def from_config(cls, cfg: Mapping[str, Any]) -> "Flow3DStage1Autoencoder":
+            codec = cfg.get("codec", "dc_ae")
+            if codec == "maisi":
+                from flow3d.models.maisi import MaisiStage1Autoencoder
+
+                return MaisiStage1Autoencoder.from_config(cfg)
+            if codec not in ("dc_ae", "dcae"):
+                raise ValueError(f"unknown Stage 1 codec {codec!r}; expected 'dc_ae' or 'maisi'")
+
             grid = cfg.get("grid", {})
             enc_cfg = cfg.get("encoder", {})
             st_cfg = cfg.get("spatial_transformer", {})
@@ -919,7 +931,6 @@ else:
             spacing_zyx: Sequence[float] | None = None,
         ) -> dict[str, Any]:
             """Decode with dimensionless ZYX spacing h/D, defaulting to the configured grid."""
-            spacing = self.default_spacing_zyx if spacing_zyx is None else spacing_zyx
             is_6d = z_clean.ndim == 6
             dec_feat_flat = self.decoder(z_clean, geometry)
             if is_6d:
@@ -928,6 +939,16 @@ else:
             else:
                 dec_feat = dec_feat_flat
 
+            return self._readout_decoded(dec_feat, geometry, b, spacing_zyx)
+
+        def _readout_decoded(
+            self,
+            dec_feat: torch.Tensor,
+            geometry: torch.Tensor,
+            b: torch.Tensor | None,
+            spacing_zyx: Sequence[float] | None,
+        ) -> dict[str, Any]:
+            spacing = self.default_spacing_zyx if spacing_zyx is None else spacing_zyx
             fluid_mask = geometry[..., 0:1, :, :, :]
             head_out = self.head(dec_feat, fluid_mask=fluid_mask, spacing_zyx=spacing)
             norm_fields = head_out["norm_fields"]

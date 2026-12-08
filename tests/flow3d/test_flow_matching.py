@@ -137,3 +137,27 @@ def test_per_frame_condition_memory_is_causal_and_background_is_conditioned(tmp_
     assert restored.structured_actions is structured_actions
     assert restored.conditions.projections[3].in_features == (25 if structured_actions else 18)
     assert torch.equal(restored.context(z, b, [record], [2.], 2).keys, ctx.keys)
+
+
+def test_flow_matching_patches_noisy_state_and_returns_native_velocity(tmp_path):
+    model = FlowMatchingForecaster(4, width=12, num_heads=2, candidate_conditions=True, patch_size=2).eval()
+    z = torch.randn(1, 4, 4, 4, 6, 8)
+    b = torch.ones(1, 4, 6)
+    inputs = (z, b, [{"dt_phys_s": .05, "dt_ctu": .1}], [.15], 1)
+    ctx = model.context(*inputs)
+    assert model.flow_state.kernel_size == model.flow_state.stride == (2, 2, 2)
+    assert ctx.clean_last.shape == (1, 24, 12)
+    assert ctx.keys.shape[-2] == 4 * (24 + 5)
+    assert ctx.last.shape == (1, 4, 4, 6, 8)
+
+    state = (ctx.last + torch.randn_like(ctx.last) * model.source_sigma).requires_grad_()
+    tau = torch.tensor([0.3])
+    velocity = model.velocity(ctx, state, tau)
+    assert velocity.shape == ctx.last.shape
+    assert torch.autograd.grad(velocity.square().mean(), state)[0].abs().sum() > 0
+
+    checkpoint = tmp_path / "patched_fm.pt"
+    save_flow_matching(model, checkpoint, {"ode_steps": 4, "source_sigma": .05, "member_seeds": [2]})
+    restored, _ = load_flow_matching(checkpoint)
+    assert restored.dynamics.patch_size == 2
+    torch.testing.assert_close(restored.velocity(restored.context(*inputs), state, tau), velocity)

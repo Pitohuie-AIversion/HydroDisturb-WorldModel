@@ -66,6 +66,8 @@ def main(argv=None):
             raise FileExistsError(f"Mode-FM outputs already exist: {out}")
         settings = dict(epochs=args.epochs, seed=42, batch_size=2, learning_rate=2e-4, width=64, num_heads=4,
                         history_length=4, ode_steps=4, source_sigma=0.05, context_noise=0.01)
+        if cache.contract.get("codec") == "maisi":
+            settings["patch_size"] = 2
         if args.fixed_history:
             settings["fixed_history"] = True
         if args.candidate_conditions:

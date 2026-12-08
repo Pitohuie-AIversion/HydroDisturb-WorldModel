@@ -53,7 +53,7 @@ def _two_step_loss(model, z, b, conditions, origins, active_history, rng, *, con
 def train_flow_matching(train_sequences, *, device, epochs=6, seed=42, batch_size=2, learning_rate=2e-4,
                         width=64, num_heads=4, history_length=4, ode_steps=4, source_sigma=0.05,
                         context_noise=0.01, candidate_conditions=False, structured_actions=False,
-                        fixed_history=False):
+                        fixed_history=False, patch_size=1):
     if min(epochs, batch_size, history_length) < 1 or learning_rate <= 0 or context_noise < 0:
         raise ValueError("invalid flow matching training settings")
     device = torch.device(device)
@@ -76,7 +76,7 @@ def train_flow_matching(train_sequences, *, device, epochs=6, seed=42, batch_siz
         raise ValueError("no consecutive train windows support the two-step loss")
     model = FlowMatchingForecaster(segments[0][0].shape[1], history_length, width, num_heads,
                                     source_sigma, ode_steps, candidate_conditions=candidate_conditions,
-                                    structured_actions=structured_actions)
+                                    structured_actions=structured_actions, patch_size=patch_size)
     with BytesIO() as initial_state:
         torch.save(model.state_dict(), initial_state)
         initial_sha256 = sha256(initial_state.getbuffer()).hexdigest()
@@ -133,6 +133,8 @@ def save_flow_matching(model, path, metadata):
         config["structured_actions"] = True
     if not model.history_secant:
         config["history_secant"] = False
+    if model.dynamics.patch_size != 1:
+        config["patch_size"] = model.dynamics.patch_size
     payload = {"format": FORMAT, "config": config, "metadata": metadata, "state_dict": model.state_dict()}
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, prefix=".fm-", delete=False) as f:

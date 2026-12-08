@@ -1,4 +1,4 @@
-"""Stage 1 3D DC-AE Trainer with multi-GPU elastic support, physics loss weighting, and atomic checkpoints."""
+"""Stage 1 codec training with physics loss weighting and atomic checkpoints."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import logging
 import math
 from pathlib import Path
 import time
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import numpy as np
 
@@ -26,6 +26,9 @@ from flow3d.physics.torch_operators import torch_div_h
 from flow3d.training.field_losses import stat_consistency_loss, vorticity_loss
 from flow3d.training.probe import physics_probe_losses
 from stage1.io.checkpoint import CheckpointManager, CheckpointStateError
+
+if TYPE_CHECKING:
+    from flow3d.training.validation_diagnostics import Stage1ReconstructionDiagnostics
 
 try:
     import torch
@@ -58,6 +61,7 @@ class Flow3DTrainMetrics:
     probe_enstrophy_loss: float | None = None
     probe_log_spectrum_loss: float | None = None
     field_losses: dict[str, float] = field(default_factory=dict)
+    kl_loss: float | None = None
 
 
 @dataclass
@@ -165,6 +169,9 @@ class Flow3DStage1Trainer:
         self.w_coulomb = float(loss_cfg.get("coulomb_gauge_weight", 0.01))
         self.w_harm = float(loss_cfg.get("harmonic_laplacian_weight", 0.01))
         self.w_shell = float(loss_cfg.get("first_shell_velocity_weight", 0.0))
+        self.w_kl = float(loss_cfg.get("kl_weight", 0.0))
+        if not math.isfinite(self.w_kl) or self.w_kl < 0:
+            raise ValueError("kl_weight must be finite and nonnegative")
         self.field_weights = {name: float(loss_cfg.get(name + "_weight", 0.)) for name in ("vorticity", "stat_consistency")}
         if any(not math.isfinite(v) or v < 0 for v in self.field_weights.values()):
             raise ValueError("vorticity and statistics loss weights must be finite and nonnegative")
@@ -350,6 +357,12 @@ class Flow3DStage1Trainer:
             if harm_loss is not None and self.w_harm > 0:
                 loss_aux = loss_aux + self.w_harm * harm_loss
 
+            kl_loss = None
+            if self.w_kl:
+                kl_loss = out["kl_loss"]
+                if not torch.isfinite(kl_loss):
+                    raise FloatingPointError("non-finite Stage 1 posterior KL")
+                loss_aux = loss_aux + self.w_kl * kl_loss
             total_loss = self.w_recon * loss_vel + self.w_press * loss_press + loss_aux
 
         # 3. Backward Pass & Optimizer Step
@@ -391,9 +404,12 @@ class Flow3DStage1Trainer:
             probe_enstrophy_loss=float(enstrophy.detach()) if self.probe_enabled else None,
             probe_log_spectrum_loss=float(spectrum.detach()) if self.probe_enabled else None,
             field_losses={name: float(loss.detach()) for name, loss in field_losses.items()},
+            kl_loss=None if kl_loss is None else float(kl_loss.detach()),
         )
 
-    def evaluate(self, val_loader: DataLoader) -> Flow3DEvalMetrics:
+    def evaluate(
+        self, val_loader: DataLoader, *, diagnostics: Stage1ReconstructionDiagnostics | None = None,
+    ) -> Flow3DEvalMetrics:
         """Evaluates model performance across validation set in physical and normalized units."""
         t_start = time.perf_counter()
         eval_model = self.model if self.ema_model is None else self.ema_model
@@ -408,6 +424,7 @@ class Flow3DStage1Trainer:
         div_sq = norm_sq.new_zeros(())
         solid_max = norm_sq.new_zeros(())
         probe_sums = norm_sq.new_zeros(2)
+        kl_sum = norm_sq.new_zeros(())
         probe_frames = 0
         field_sums = {name: norm_sq.new_zeros(()) for name, weight in self.field_weights.items() if weight}
         eval_frames = 0
@@ -425,6 +442,8 @@ class Flow3DStage1Trainer:
                 for name, loss in losses.items():
                     field_sums[name] += loss.double() * len(norm_field)
                 eval_frames += len(norm_field)
+                if self.w_kl:
+                    kl_sum += out["kl_loss"].double() * len(norm_field)
                 if self.probe_enabled:
                     losses = physics_probe_losses(out["probe"], norm_field, fluid, spacing_star)
                     probe_sums += torch.stack(losses).double() * len(norm_field)
@@ -447,9 +466,12 @@ class Flow3DStage1Trainer:
                 solid_max = torch.maximum(solid_max, phys[:, :3].abs().masked_fill(fluid, 0).amax())
 
                 masks = batch["geometry"][:, 0].detach().cpu().numpy()
-                shell = torch.from_numpy(np.stack([first_fluid_shell_mask(m) for m in masks])).to(self.device)
+                shell_masks = np.stack([first_fluid_shell_mask(m) for m in masks])
+                shell = torch.from_numpy(shell_masks).to(self.device)
                 shell_sq += (error_sq[:, :3].sum(dim=1) * shell).sum(dtype=torch.float64)
                 shell_count += shell.sum()
+                if diagnostics is not None:
+                    diagnostics.add_batch(phys, batch, masks, shell_masks, spacing_m, spacing_star)
 
         if fluid_count.item() == 0:
             raise ValueError("validation dataset contains no fluid cells")
@@ -462,6 +484,8 @@ class Flow3DStage1Trainer:
             enstrophy_loss, spectrum_loss = (probe_sums / probe_frames).tolist()
             extra = {"val_probe_enstrophy_loss": enstrophy_loss, "val_probe_log_spectrum_loss": spectrum_loss}
             val_loss += self.w_probe * (enstrophy_loss + spectrum_loss)
+        if self.w_kl:
+            extra["val_kl_loss"] = float(kl_sum / eval_frames)
         for name, total in field_sums.items():
             metric = float(total / eval_frames)
             extra["val_" + name + "_loss"] = metric
@@ -492,7 +516,10 @@ class Flow3DStage1Trainer:
         if (saved_probe.get("enabled", False) != self.probe_enabled or
                 (self.probe_enabled and float(saved_probe.get("loss_weight", 0.01)) != self.w_probe)):
             raise CheckpointStateError("checkpoint physics probe supervision differs from requested configuration")
-        for key in ("head", "loss", "grid", "normalizer", "encoder", "decoder", "spatial_transformer", "latent_norm"):
+        for key in (
+            "head", "loss", "grid", "normalizer", "encoder", "decoder", "spatial_transformer", "latent_norm",
+            "codec", "maisi",
+        ):
             if saved_cfg.get(key) != self.config.get(key):
                 raise CheckpointStateError(f"checkpoint config differs for {key}")
         for key in (
@@ -598,10 +625,15 @@ class Flow3DStage1Trainer:
         save_interval: int = 10,
         log_callback: Any | None = None,
         step_callback: Callable[[int, Flow3DTrainMetrics], None] | None = None,
+        *,
+        diagnostic_interval: int = 0,
+        diagnostic_callback: Callable[[int, int, Stage1ReconstructionDiagnostics], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Executes full training epochs, evaluation, and atomic checkpointing."""
         if epochs < 1 or eval_interval < 1 or save_interval < 1:
             raise ValueError("epoch budget and evaluation/checkpoint intervals must be positive")
+        if diagnostic_interval < 0 or (diagnostic_interval and diagnostic_callback is None):
+            raise ValueError("a positive diagnostic interval requires a diagnostic callback")
         if self.current_epoch > epochs:
             raise ValueError("epoch budget is smaller than the restored epoch")
         if self.stop_reason == "CONVERGED" or self.current_epoch == epochs:
@@ -614,6 +646,7 @@ class Flow3DStage1Trainer:
                 raise ValueError("training steps per epoch changed since checkpoint")
             self.warmup_steps = steps
         self.stop_reason = None
+        validation_count = sum("val_loss" in row for row in self.history)
 
         logger.info(
             f"Starting Stage 1 training for {epochs} epochs on device={self.device} "
@@ -627,6 +660,7 @@ class Flow3DStage1Trainer:
             ep_vel_sum = 0.0
             ep_p_sum = 0.0
             ep_aux_sum = 0.0
+            ep_kl_sum = 0.0
             ep_enstrophy_sum = ep_spectrum_sum = 0.0
             ep_field_sums = {name: 0. for name, weight in self.field_weights.items() if weight}
             ep_steps = 0
@@ -642,6 +676,8 @@ class Flow3DStage1Trainer:
                 ep_vel_sum += m.loss_vel
                 ep_p_sum += m.loss_press
                 ep_aux_sum += m.loss_aux
+                if m.kl_loss is not None:
+                    ep_kl_sum += m.kl_loss
                 for name, value in m.field_losses.items():
                     ep_field_sums[name] += value
                 if self.probe_enabled:
@@ -671,11 +707,19 @@ class Flow3DStage1Trainer:
 
             # Periodic Evaluation
             ep_record.update({"train_" + name + "_loss": total / n_s for name, total in ep_field_sums.items()})
+            if self.w_kl:
+                ep_record["train_kl_loss"] = ep_kl_sum / n_s
             if self.probe_enabled:
                 ep_record.update(train_probe_enstrophy_loss=ep_enstrophy_sum / n_s,
                                  train_probe_log_spectrum_loss=ep_spectrum_sum / n_s)
+            diagnostics = None
             if val_loader is not None and (ep % eval_interval == 0 or ep == epochs):
-                eval_m = self.evaluate(val_loader)
+                validation_count += 1
+                if diagnostic_interval and (validation_count == 1 or validation_count % diagnostic_interval == 0 or ep == epochs):
+                    from flow3d.training.validation_diagnostics import Stage1ReconstructionDiagnostics
+
+                    diagnostics = Stage1ReconstructionDiagnostics()
+                eval_m = self.evaluate(val_loader, diagnostics=diagnostics) if diagnostics is not None else self.evaluate(val_loader)
                 if not math.isfinite(eval_m.val_loss):
                     raise FloatingPointError(f"non-finite validation loss at epoch {ep}")
                 ep_record.update({
@@ -717,6 +761,8 @@ class Flow3DStage1Trainer:
                 self._save_epoch(train_loader, ep_record, is_best)
             if log_callback is not None:
                 log_callback(ep_record)
+            if diagnostics is not None and diagnostics.frames and diagnostic_callback is not None:
+                diagnostic_callback(ep, self.global_step, diagnostics)
             if self.stop_reason:
                 if self.stop_reason == "NOT_CONVERGED":
                     logger.warning("NOT_CONVERGED: epoch budget exhausted before the plateau criterion was met")

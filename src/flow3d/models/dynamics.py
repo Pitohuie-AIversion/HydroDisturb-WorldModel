@@ -29,7 +29,8 @@ class CleanQueryModeRes(nn.Module):
 
     def __init__(self, channels: int = 256, history_length: int = 4, width: int = 64,
                  num_heads: int = 4, condition_dim: int = 256,
-                 scale_floor_uvw: float = 1e-6, scale_floor_p: float = 1e-6):
+                 scale_floor_uvw: float = 1e-6, scale_floor_p: float = 1e-6, *,
+                 patch_size: int = 1):
         super().__init__()
         if channels < 1 or history_length < 1 or condition_dim < 1:
             raise ValueError("positive channels and condition_dim and history_length >= 1 required")
@@ -37,14 +38,17 @@ class CleanQueryModeRes(nn.Module):
             raise ValueError("width must be >= 6 and divisible by positive num_heads")
         if not all(math.isfinite(f) and f > 0 for f in (scale_floor_uvw, scale_floor_p)):
             raise ValueError("velocity and pressure scale floors must be finite and positive")
+        if type(patch_size) is not int or patch_size < 1:
+            raise ValueError("patch_size must be a positive integer")
         self.channels = channels
         self.history_length = history_length
         self.width = width
         self.num_heads = num_heads
         self.condition_dim = condition_dim
+        self.patch_size = patch_size
         self.register_buffer("scale_floors", torch.tensor([scale_floor_uvw, scale_floor_p], dtype=torch.float32))
 
-        self.latent_in = nn.Linear(channels, width)
+        self.latent_in = self.make_latent_projection()
         self.spatial_pos = SinusoidalPosEmb3D(width)
         self.time_pos = nn.Parameter(torch.empty(history_length, width))
         self.spatial = SpatialTransformerBlock3D(width, num_heads, 2 * width)
@@ -59,7 +63,7 @@ class CleanQueryModeRes(nn.Module):
         self.cross_out = nn.Linear(width, width)
         self.query_mlp = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width),
                                        nn.GELU(), nn.Linear(2 * width, width))
-        self.latent_rate = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, channels))
+        self.latent_rate = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, channels * patch_size**3))
         self.background_rate = nn.Sequential(nn.Linear(width + 6 * history_length, width),
                                              nn.GELU(), nn.Linear(width, 6))
         nn.init.normal_(self.time_pos, std=0.02)
@@ -73,15 +77,43 @@ class CleanQueryModeRes(nn.Module):
         batch, length, _ = tokens.shape
         return tokens.reshape(batch, length, self.num_heads, self.width // self.num_heads).transpose(1, 2)
 
+    def make_latent_projection(self) -> nn.Module:
+        if self.patch_size == 1:
+            return nn.Linear(self.channels, self.width)
+        return nn.Conv3d(self.channels, self.width, kernel_size=self.patch_size, stride=self.patch_size)
+
+    def embed_latent(self, latent: Tensor, projection: nn.Module) -> tuple[Tensor, tuple[int, int, int]]:
+        """Map native latent grids to one token per nonoverlapping spatial patch."""
+        *leading, channels, depth, height, width = latent.shape
+        grid = (depth, height, width)
+        if self.patch_size == 1:
+            return projection(latent.flatten(-3).transpose(-1, -2)), grid
+        if any(size % self.patch_size for size in grid):
+            raise ValueError(f"latent spatial grid {grid} must be divisible by patch size {self.patch_size}")
+        embedded = projection(latent.reshape(-1, channels, *grid))
+        tokens = embedded.flatten(2).transpose(1, 2).reshape(*leading, -1, self.width)
+        return tokens, tuple(embedded.shape[-3:])
+
+    def predict_latent_rate(self, tokens: Tensor, reference: Tensor) -> Tensor:
+        """Predict each offset in a patch and reassemble the native latent grid."""
+        values = self.latent_rate(tokens)
+        patch = self.patch_size
+        if patch == 1:
+            return values.transpose(1, 2).reshape_as(reference)
+        batch, channels, depth, height, width = reference.shape
+        values = values.reshape(batch, depth // patch, height // patch, width // patch,
+                                channels, patch, patch, patch)
+        return values.permute(0, 4, 1, 5, 2, 6, 3, 7).reshape_as(reference)
+
     def clean_tokens(self, history_z: Tensor, *, frame_slots: Tensor | None = None,
                      physical_time_embedding: Tensor | None = None) -> Tensor:
         """Encode each frame's spatial tokens and optional condition slots, then its causal history."""
         if (history_z.ndim != 6 or not 1 <= history_z.shape[1] <= self.history_length
                 or history_z.shape[2] != self.channels):
             raise ValueError("expected history_z[B,L,channels,Z,Y,X] with 1 <= L <= history_length")
-        batch, length, _, depth, height, width = history_z.shape
-        tokens = self.latent_in(history_z.flatten(3).transpose(2, 3))
-        positions = self.spatial_pos(depth, height, width, tokens.device, tokens.dtype)
+        batch, length = history_z.shape[:2]
+        tokens, grid = self.embed_latent(history_z, self.latent_in)
+        positions = self.spatial_pos(*grid, tokens.device, tokens.dtype)
         tokens = tokens + positions
         if frame_slots is not None:
             if frame_slots.shape != (batch, length, 5, self.width):
@@ -151,7 +183,7 @@ class CleanQueryModeRes(nn.Module):
                                                   self._heads(key), self._heads(value), is_causal=False)
         query = clean_last + self.cross_out(attention.transpose(1, 2).reshape_as(clean_last))
         query = query + self.query_mlp(query)
-        rate = self.latent_rate(query).transpose(1, 2).reshape_as(history_z[:, -1]).float()
+        rate = self.predict_latent_rate(query, history_z[:, -1]).float()
         dt = dt_ctu.float()
         last = history_z[:, -1].float()
         # At fixed cadence dt, dt * the observed secant rate equals this last increment.

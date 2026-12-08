@@ -225,9 +225,13 @@ uv run --locked --extra all python scripts/train_stage1_flow3d.py --save-dir che
 uv run --locked --extra all tensorboard --logdir checkpoints --port 6006
 ```
 
-浏览器打开 `http://localhost:6006`。`step/` 曲线按成功的优化器更新记录损失、梯度范数和学习率。`train/` 和 `validation/` 曲线按 epoch 显示，验证指标包括速度 RMSE（m/s）、压力 RMSE（Pa）、散度和近壁误差。
+浏览器打开 `http://localhost:6006`。训练步骤曲线记录首次成功更新和之后每 200 次更新的重构损失、梯度范数、学习率及启用时的 KL。用 `--tensorboard-step-every N` 调整频率。每轮记录训练损失，并在验证时记录全场速度、压力、首层近壁速度 RMSE 和最佳验证损失的刷新点。
 
-每次启动会在 `<save-dir>/tensorboard/` 下建立独立运行目录，完整路径也会写入 `training_summary.json`。从检查点续训时，新目录会先写入检查点保留的 epoch 历史，逐步指标从恢复后的下一次更新开始。可用 `--tensorboard-dir PATH` 指定父目录，或用 `--no-tensorboard` 关闭记录。
+Images 页签的 `diagnostics/` 默认在首个验证点、每第 5 次验证及计划的最后一轮记录当时的重构，MAISI 配置默认每次验证都记录。验证使用 EMA 时，图也使用同一组 EMA 输出。切片固定取首个验证帧，逐帧误差最多取前 6 帧，近壁距离剖面汇总这些帧中与首帧同工况、同几何的样本。切片和误差复用验证已生成的 SI 四场。用 `--tensorboard-diagnostics-every 1` 每次验证都画，用 `--tensorboard-diagnostics-every 0` 关闭图像。两个间隔也可在 YAML 的 `training` 下配置。
+
+每次启动会在 `<save-dir>/tensorboard/` 下建立独立运行目录，完整路径也会写入 `training_summary.json`。图像以优化器更新数为横轴，逐帧和近壁分组数值也会保存在运行目录的 `diagnostics/` 下。续训时新目录先写入已有的 epoch 曲线，新的切片随续训验证点记录。可用 `--tensorboard-dir PATH` 指定父目录，或用 `--no-tensorboard` 关闭记录。
+
+对于按原生步号登记的 Re=350,000 MAISI 归档，`scripts/replay_stage1_diagnostics.py` 可逐轮重载阶段性检查点并补生成 PNG 和 TensorBoard 事件。传入 `--run-dir`、新建的 `--output-dir` 路径和 `--device cuda:0`。逐步曲线只使用原日志里实际写出的更新点。
 
 ### 从已有 Stage 1 权重跑到多步流场预测
 

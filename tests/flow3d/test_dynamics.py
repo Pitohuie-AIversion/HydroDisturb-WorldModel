@@ -89,3 +89,31 @@ def test_softplus_uses_si_floors_for_tiny_scales_and_stable_anchor_for_large_pre
     assert torch.all(torch.isfinite(reduced))
     assert torch.all(reduced[:, 4:] >= model.scale_floors)
     assert 0 < reduced[0, 5] < stats[0, 5]
+
+
+def test_conditioned_patch_projection_preserves_native_grid_and_checkpoint(tmp_path):
+    from flow3d.training.dynamics import ConditionedForecaster
+    from flow3d.training.forecast import load_forecaster, save_forecaster
+
+    model = ConditionedForecaster(channels=4, width=12, num_heads=2, patch_size=2).eval()
+    dynamics = model.dynamics
+    history = torch.zeros(1, 4, 4, 4, 6, 8)
+    assert dynamics.latent_in.kernel_size == dynamics.latent_in.stride == (2, 2, 2)
+    assert dynamics.clean_tokens(history).shape == (1, 4, 24, 12)
+    with pytest.raises(ValueError, match="divisible by patch size"):
+        dynamics.clean_tokens(history[..., :-1])
+
+    with torch.no_grad():
+        dynamics.latent_rate[-1].bias.copy_(torch.arange(32))
+    b = torch.ones(1, 4, 6)
+    inputs = (history, b, [{"dt_phys_s": 0.05, "dt_ctu": 0.1}], [0.15], 1)
+    predicted, stats = model(*inputs)
+    expected = torch.arange(32).reshape(1, 1, 4, 2, 2, 2).repeat(1, 1, 1, 2, 3, 4) * 0.1
+    torch.testing.assert_close(predicted, expected)
+    assert stats.shape == (1, 1, 6)
+
+    checkpoint = tmp_path / "patched.pt"
+    save_forecaster(model, checkpoint)
+    restored, _ = load_forecaster(checkpoint)
+    assert restored.dynamics.patch_size == 2
+    torch.testing.assert_close(restored(*inputs)[0], expected)

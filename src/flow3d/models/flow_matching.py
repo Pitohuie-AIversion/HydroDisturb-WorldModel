@@ -37,7 +37,8 @@ class FlowMatchingForecaster(nn.Module):
     """History-conditioned velocity in artificial flow time, with one independent noisy source per physical step."""
 
     def __init__(self, channels, history_length=4, width=64, num_heads=4, source_sigma=0.05, ode_steps=4,
-                 candidate_conditions=False, structured_actions=False, history_secant=True):
+                 candidate_conditions=False, structured_actions=False, history_secant=True, *,
+                 patch_size=1):
         super().__init__()
         if not 1 <= history_length <= 4 or not math.isfinite(source_sigma) or source_sigma <= 0:
             raise ValueError("flow matching needs 1–4 history frames and positive finite source noise")
@@ -54,11 +55,12 @@ class FlowMatchingForecaster(nn.Module):
         self.history_secant = history_secant
         self.conditions = ConditionEncoder(dim=256, candidate_conditions=candidate_conditions,
                                           structured_actions=structured_actions)
-        self.dynamics = CleanQueryModeRes(channels, history_length, width, num_heads, condition_dim=256)
+        self.dynamics = CleanQueryModeRes(channels, history_length, width, num_heads, condition_dim=256,
+                                          patch_size=patch_size)
         if candidate_conditions:
             self.history_clock = nn.Linear(1, width, bias=False)
             self.background_condition = nn.Linear(5 * width, width)
-        self.flow_state = nn.Linear(channels, width)
+        self.flow_state = self.dynamics.make_latent_projection()
         self.flow_time = nn.Sequential(nn.Linear(3, width), nn.SiLU(), nn.Linear(width, width))
         # Initialize near a secant forecast, with an identifiable dependence on the current ODE state.
         nn.init.normal_(self.dynamics.latent_rate[-1].weight, std=0.001)
@@ -113,13 +115,14 @@ class FlowMatchingForecaster(nn.Module):
         if state.shape != ctx.last.shape or tau.shape != (len(state),):
             raise ValueError("ODE state or flow-time shape mismatch")
         d = self.dynamics
-        relative = ((state - ctx.last) / self.source_sigma).flatten(2).transpose(1, 2)
+        relative = (state - ctx.last) / self.source_sigma
         time_features = torch.stack((tau, torch.sin(torch.pi * tau), torch.cos(torch.pi * tau)), dim=-1)
         with self.autocast(state.device):
-            query = ctx.clean_last + self.flow_state(relative) + self.flow_time(time_features)[:, None]
+            relative_tokens, _ = d.embed_latent(relative, self.flow_state)
+            query = ctx.clean_last + relative_tokens + self.flow_time(time_features)[:, None]
             attention = F.scaled_dot_product_attention(d._heads(d.query(query)), ctx.keys, ctx.values)
             query = query + d.cross_out(attention.transpose(1, 2).reshape_as(query))
-            correction = d.latent_rate(query + d.query_mlp(query)).transpose(1, 2).reshape_as(ctx.last)
+            correction = d.predict_latent_rate(query + d.query_mlp(query), ctx.last)
         return ctx.last_increment + correction.float()
 
     def integrate(self, ctx, source):

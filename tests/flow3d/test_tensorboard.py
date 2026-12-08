@@ -1,4 +1,4 @@
-"""Read back TensorBoard events written by Stage 1 training and checkpoint resumes."""
+"""Read back TensorBoard events written by Flow3D training."""
 
 import importlib.util
 import json
@@ -38,7 +38,7 @@ def sample(value):
 
 
 def events(log_dir):
-    return EventAccumulator(str(log_dir), size_guidance={"scalars": 0}).Reload()
+    return EventAccumulator(str(log_dir), size_guidance={"scalars": 0, "images": 0}).Reload()
 
 
 def assert_series(reader, tag, steps, values):
@@ -73,6 +73,51 @@ def test_step_curves_skip_overflowed_optimizer_attempt(tmp_path):
     assert_series(reader, "step/grad_norm", [1, 2], [8., 20.])
 
 
+def test_validation_diagnostics_reuse_forward_and_log_optimizer_steps(tmp_path):
+    from flow3d.data.dataset import collate_flow3d_stage1
+
+    model = ScalarField()
+    validation_batches = []
+
+    def count_validation_forward(module, inputs):
+        if not module.training:
+            validation_batches.append(inputs[0].shape[0])
+
+    model.register_forward_pre_hook(count_validation_forward)
+    trainer = Flow3DStage1Trainer(
+        model, config={"runtime": {"cpu_threads": 1}}, device="cpu", num_gpus=0,
+        amp=False, save_dir=tmp_path / "checkpoints",
+    )
+    train = [collate_flow3d_stage1([sample(i)]) for i in (1, 2)]
+    validation = [sample(i) for i in (11, 12, 13)]
+    for frame in validation:
+        geometry = frame["geometry"]
+        geometry[0, :, 1, 1] = 0
+        geometry[1, :, 1, 1] = -0.5
+    val = [collate_flow3d_stage1(validation[:2]), collate_flow3d_stage1(validation[2:])]
+    with Stage1TensorBoard(tmp_path / "events", "head_a") as tb:
+        history = trainer.fit(
+            train, val, epochs=7, eval_interval=2,
+            diagnostic_interval=2, diagnostic_callback=tb.log_diagnostics,
+        )
+
+    assert [row["epoch"] for row in history if "val_loss" in row] == [2, 4, 6, 7]
+    assert validation_batches == [2, 1] * 4
+    reader = events(tb.log_dir)
+    expected_steps = [4, 8, 14]
+    for tag in ("xy", "wake", "near_wall", "frame_rmse"):
+        images = reader.Images(f"diagnostics/{tag}")
+        assert [event.step for event in images] == expected_steps
+        assert all(event.width > 0 and event.height > 0 for event in images)
+    assert_series(reader, "diagnostics/native_step", expected_steps, [11, 11, 11])
+    for epoch, step in zip((2, 4, 7), expected_steps, strict=True):
+        path = tb.log_dir / "diagnostics" / f"epoch-{epoch:06d}.json"
+        receipt = json.loads(path.read_text())
+        assert receipt["global_step"] == step
+        assert [row["native_step"] for row in receipt["frames"]] == [11, 12, 13]
+        assert receipt["profile_native_steps"] == [11, 12, 13]
+
+
 def test_cli_resumes_checkpoint_history_once_in_separate_run(tmp_path, monkeypatch):
     path = Path(__file__).resolve().parents[2] / "scripts/train_stage1_flow3d.py"
     spec = importlib.util.spec_from_file_location("tensorboard_stage1_cli", path)
@@ -93,6 +138,7 @@ def test_cli_resumes_checkpoint_history_once_in_separate_run(tmp_path, monkeypat
         str(path), "--config", str(config), "--save-dir", str(save_dir),
         "--no-amp", "--batch-size", "1", "--num-workers", "0", "--epochs", "3",
         "--eval-interval", "2", "--save-interval", "1", "--tensorboard-dir", str(event_dir),
+        "--tensorboard-step-every", "1",
     ]
 
     def run(*extra):
