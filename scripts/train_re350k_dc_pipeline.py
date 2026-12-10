@@ -22,7 +22,8 @@ from flow3d.data.schema import load_yaml_or_json_config
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.re350k_rollout_diagnostics import DEFAULT_ROLLOUT_INTERVAL
 from flow3d.training.re350k_stage2_ddp import (
-    AE_LR_RATIO, HISTORY, LR_DYNAMICS, STAGE2_ROLLOUTS, TRUE_B_FEEDBACK, fit_stage2, load_stage2_windows,
+    AE_LR_RATIO, HISTORY, LEARNED_B, LR_DYNAMICS, STAGE2_ROLLOUTS, TRUE_B_FEEDBACK, fit_stage2,
+    load_stage2_temporal_windows, load_stage2_windows, resolve_cadence_stride, resolve_stage2_rollout,
 )
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, allocate_tensorboard_run, tensorboard_run_name
 from stage1.io.checkpoint import sha256_file
@@ -71,8 +72,23 @@ def run(args, *, device, rank):
             registered[0] = load_inputs(archive)
     dist.broadcast_object_list(registered, src=0, device=device)
     reference, manifest, orders = registered[0]
-    horizon, update_rule, oracle_b_feedback = STAGE2_ROLLOUTS[args.stage2_rollout]
-    stage2_train, stage2_val, window_manifest = load_stage2_windows(archive, HISTORY, horizon, update_rule=update_rule)
+    horizon, update_rule, b_mode = resolve_stage2_rollout(args.stage2_rollout, args.b_mode)
+    oracle_b_feedback = b_mode == "oracle_feedback"
+    cadence_stride = resolve_cadence_stride(
+        manifest, cadence_stride=args.cadence_stride,
+        auto_cadence=args.auto_cadence, target_dt_ctu=args.target_dt_ctu,
+    )
+    stage2_split, stage2_test = None, None
+    if cadence_stride != 1 or args.temporal_80_20:
+        stage2_train, stage2_val, window_manifest, stage2_split, stage2_test = load_stage2_temporal_windows(
+            archive, HISTORY, horizon, update_rule=update_rule, cadence_stride=cadence_stride,
+        )
+        val_horizon = stage2_test.horizon
+    else:
+        stage2_train, stage2_val, window_manifest = load_stage2_windows(
+            archive, HISTORY, horizon, update_rule=update_rule, cadence_stride=cadence_stride,
+        )
+        val_horizon = stage2_val.horizon
     if window_manifest != manifest:
         raise ValueError("Stage 1 and Stage 2 split manifests must be identical")
     if args.smoke:
@@ -120,10 +136,16 @@ def run(args, *, device, rank):
             ),
             "stage2": {
                 "epochs": stage2_epochs, "history": HISTORY, "horizon": horizon,
-                "validation_horizon": stage2_val.horizon, "update_rule": update_rule,
-                "predictor": f"clean_query_{update_rule}", "patch_size": 1, "width": args.predictor_width,
+                "validation_horizon": val_horizon, "update_rule": update_rule,
+                "predictor": f"dimensionless_{update_rule}" if b_mode == LEARNED_B else f"clean_query_{update_rule}",
+                "patch_size": 1, "width": args.predictor_width,
                 "heads": 4, "depth": args.stage2_depth, "ffn_dim": ffn_dim,
-                "future_b": "ground_truth_decode_and_feedback" if oracle_b_feedback else "ground_truth_decode_only",
+                "future_b": (
+                    "learned_dimensionless" if b_mode == LEARNED_B
+                    else ("ground_truth_decode_and_feedback" if oracle_b_feedback else "ground_truth_decode_only")
+                ),
+                "cadence_stride": cadence_stride,
+                "include_reynolds": args.include_reynolds,
                 "ae_initialization": "stage1_raw_final",
                 "ae_optimizer_state": "carry_stage1_adamw", "lr_predictor": args.stage2_predictor_lr,
                 "lr_ae": args.stage2_predictor_lr * AE_LR_RATIO,
@@ -154,7 +176,10 @@ def run(args, *, device, rank):
         tensorboard_run_dir=tensorboard_run_dir,
         max_updates_per_epoch=2 if args.smoke else None,
         update_rule=update_rule, oracle_b_feedback=oracle_b_feedback, predictor_lr=args.stage2_predictor_lr,
-        microbatch_size=args.stage2_microbatch,
+        microbatch_size=args.stage2_microbatch, stage2_split=stage2_split,
+        data_archive=args.data_archive, test_windows=stage2_test,
+        b_mode=b_mode, b_loss_weight=args.b_loss_weight,
+        cadence_stride=cadence_stride, include_reynolds=args.include_reynolds,
     )
     if rank == 0:
         print("PIPELINE FINISHED", flush=True)
@@ -167,16 +192,28 @@ def resume_stage2(args, *, device, rank):
     plan = json.loads((root / "pipeline_plan.json").read_text())
     summary = json.loads((output / "training_summary.json").read_text())
     previous, last = summary["config"], summary["history"][-1]
-    if sha256_file(archive / "split_manifest.json") != previous["contract"]["split_sha256"]:
+    expected_split_sha = previous["contract"].get("stage1_split_sha256", previous["contract"]["split_sha256"])
+    if sha256_file(archive / "split_manifest.json") != expected_split_sha:
         raise ValueError("Stage 2 must resume on the original data split")
     update_rule = previous.get("update_rule", "mode_res")
-    train, val, manifest = load_stage2_windows(archive, previous["history_frames"], previous["horizon"],
-                                              update_rule=update_rule)
+    cadence_stride = previous.get("cadence_stride", 1)
+    stage2_split, stage2_test = None, None
+    if "stage2_split" in previous:
+        train, val, manifest, stage2_split, stage2_test = load_stage2_temporal_windows(
+            archive, previous["history_frames"], previous["horizon"],
+            update_rule=update_rule, cadence_stride=cadence_stride,
+        )
+    else:
+        train, val, manifest = load_stage2_windows(
+            archive, previous["history_frames"], previous["horizon"],
+            update_rule=update_rule, cadence_stride=cadence_stride,
+        )
     ae_config = previous["stage1_config"]
     ae = Flow3DStage1Autoencoder.from_config(ae_config).to(device)
     optimizer = torch.optim.AdamW(ae.parameters())
     epoch, step = last["epoch"], last["global_step"]
     checkpoint = output / "checkpoints" / f"dc_ae_clean_query_joint_ddp_epoch_{epoch:06d}_step_{step:09d}.pt"
+    b_rule = previous["contract"]["b_rule"]
     fit_stage2(
         ae, optimizer, train, val, manifest, output, device=device, rank=rank, world_size=dist.get_world_size(),
         epochs=epoch + args.resume_stage2, resume_checkpoint=checkpoint,
@@ -185,9 +222,12 @@ def resume_stage2(args, *, device, rank):
         tensorboard_rollout_every=args.tensorboard_rollout_every,
         tensorboard_run_dir=plan.get("tensorboard_run_dir"),
         update_rule=update_rule,
-        oracle_b_feedback=previous["contract"]["b_rule"] == TRUE_B_FEEDBACK,
+        oracle_b_feedback=b_rule == TRUE_B_FEEDBACK,
         predictor_lr=previous["lr_dynamics"],
-        microbatch_size=previous.get("per_gpu_microbatch_size"),
+        microbatch_size=previous.get("per_gpu_microbatch_size"), stage2_split=stage2_split,
+        data_archive=archive, test_windows=stage2_test,
+        b_mode=b_rule, b_loss_weight=previous.get("b_loss_weight", 1.0),
+        cadence_stride=cadence_stride, include_reynolds=previous.get("include_reynolds", False),
     )
     if rank == 0:
         print(f"STAGE 2 CONTINUATION FINISHED at epoch {epoch + args.resume_stage2}", flush=True)
@@ -207,6 +247,17 @@ def main():
                         help="Stage 2 windows per GPU forward/backward before accumulating to the full batch")
     parser.add_argument("--stage2-rollout", choices=STAGE2_ROLLOUTS, default="legacy",
                         help="Stage 2 forecasting strategy; direct-lead samples one short and one long target")
+    parser.add_argument("--b-mode", choices=("oracle", "learned"), default="oracle",
+                        help="Background statistics readout/supervision mode")
+    parser.add_argument("--b-loss-weight", type=float, default=1.0)
+    parser.add_argument("--cadence-stride", type=int, help="Fixed integer native-frame stride for this Reynolds case")
+    parser.add_argument("--auto-cadence", action="store_true",
+                        help="Select fixed integer cadence stride closest to --target-dt-ctu")
+    parser.add_argument("--target-dt-ctu", type=float, default=0.28)
+    parser.add_argument("--include-reynolds", action="store_true",
+                        help="Enable Reynolds condition slot (keep off for single-Re training)")
+    parser.add_argument("--temporal-80-20", action="store_true",
+                        help="Use CFD steps 1–1000 for Stage 2 training and 1001–1251 for evaluation")
     parser.add_argument("--predictor-width", type=int, default=256)
     parser.add_argument("--ffn-dim", type=int)
     parser.add_argument("--smoke", action="store_true", help="Run two full-grid updates per stage into a separate directory")
@@ -215,6 +266,12 @@ def main():
     parser.add_argument("--tensorboard-rollout-every", type=int, default=DEFAULT_ROLLOUT_INTERVAL,
                         help="Stage 2 long-rollout plots every N optimizer updates (default: %(default)s; 0 disables)")
     args = parser.parse_args()
+    if args.cadence_stride is not None and args.cadence_stride < 1:
+        parser.error("--cadence-stride must be a positive integer")
+    if not math.isfinite(args.b_loss_weight) or args.b_loss_weight <= 0:
+        parser.error("--b-loss-weight must be positive and finite")
+    if not math.isfinite(args.target_dt_ctu) or args.target_dt_ctu <= 0:
+        parser.error("--target-dt-ctu must be positive and finite")
     if not math.isfinite(args.stage2_predictor_lr) or args.stage2_predictor_lr <= 0:
         parser.error("--stage2-predictor-lr must be positive and finite")
     if args.stage2_microbatch is not None and not 1 <= args.stage2_microbatch <= args.per_gpu_batch:

@@ -1,4 +1,4 @@
-"""Online Stage 2 rollouts with a trainable Stage 1 codec and known target statistics."""
+"""Online Stage 2 rollouts and physical scoring with a trainable Stage 1 codec."""
 
 from __future__ import annotations
 
@@ -69,13 +69,14 @@ def step_batch(model, batch, geometry, condition, history, *, device, amp,
     geometry = geometry[None].expand(len(fields), -1, -1, -1, -1)
     observed, future_b = fields[:, :history], statistics[:, history:]
     lead_options = {"lead_steps": batch["lead_steps"]} if "lead_steps" in batch else {}
-    prediction, matching = model(
+    prediction, aux_loss = model(
         observed, statistics[:, :history], future_b, geometry, [condition] * len(fields),
         batch["origin_s"].tolist(), amp=amp, generator=generator,
         matching_targets=fields[:, history:] if train_matching else None,
         **lead_options,
     )
-    ae = model.module.ae if isinstance(model, DistributedDataParallel) else model.ae
+    raw_model = model.module if isinstance(model, DistributedDataParallel) else model
+    ae = raw_model.ae
     with torch.no_grad():
         if "target_si" in batch:
             target = batch["target_si"].to(device, non_blocking=True)
@@ -84,8 +85,21 @@ def step_batch(model, batch, geometry, condition, history, *, device, amp,
         baseline = None
         if persistence:
             repeated = observed[:, -1:].expand_as(target)
-            baseline = ae.readout(repeated, future_b, geometry[:, :1])
-    return forecast_losses(prediction, target, future_b, geometry), matching, prediction, target, baseline
+            baseline_b = future_b
+            if getattr(raw_model, "predict_background", False):
+                baseline_b = statistics[:, history - 1:history].expand_as(future_b)
+            baseline = ae.readout(repeated, baseline_b, geometry[:, :1])
+    return forecast_losses(prediction, target, future_b, geometry), aux_loss, prediction, target, baseline
+
+
+def score_physical_forecast(fields, truth, fluid, shell):
+    score = score_forecast_frame_si(fields, truth, fluid)
+    wall = score_forecast_frame_si(fields, truth, shell)
+    return {
+        "velocity_rmse_m_s": score["velocity_vector_rmse_m_s"],
+        "pressure_rmse_pa": score["pressure_rmse_pa"],
+        "first_shell_velocity_rmse_m_s": wall["velocity_vector_rmse_m_s"],
+    }
 
 
 @torch.inference_mode()
@@ -95,11 +109,15 @@ def validate(model, loader, geometry, condition, history, *, device, amp, sample
     shell = first_fluid_shell_mask(fluid)
     generator = torch.Generator(device=device).manual_seed(sample_seed)
     metrics = []
+    background_sum, background_windows = 0.0, 0
     for batch in loader:
-        error, _, prediction, target, baseline = step_batch(
+        error, aux_loss, prediction, target, baseline = step_batch(
             model, batch, geometry, condition, history, device=device, amp=amp,
             generator=generator, persistence=True,
         )
+        if aux_loss is not None:
+            background_sum += float(aux_loss) * len(error)
+            background_windows += len(error)
         for values, predictions, targets, baselines, steps in zip(
             error.cpu(), prediction.cpu(), target.cpu(), baseline.cpu(), batch["target_steps"], strict=True,
         ):
@@ -111,12 +129,9 @@ def validate(model, loader, geometry, condition, history, *, device, amp, sample
             ):
                 row = {"lead": lead, "target_native_step": int(step), "loss": float(losses.sum())}
                 for name, fields in (("forecast", output), ("persistence_same_b", reference)):
-                    score = score_forecast_frame_si(fields.numpy(), truth.numpy(), fluid)
-                    wall = score_forecast_frame_si(fields.numpy(), truth.numpy(), shell)
-                    row[name] = {
-                        "velocity_rmse_m_s": score["velocity_vector_rmse_m_s"],
-                        "pressure_rmse_pa": score["pressure_rmse_pa"],
-                        "first_shell_velocity_rmse_m_s": wall["velocity_vector_rmse_m_s"],
-                    }
+                    row[name] = score_physical_forecast(fields.numpy(), truth.numpy(), fluid, shell)
                 metrics.append(row)
-    return {"val_loss": sum(row["loss"] for row in metrics) / len(metrics), "per_lead": metrics}
+    result = {"val_loss": sum(row["loss"] for row in metrics) / len(metrics), "per_lead": metrics}
+    if background_windows:
+        result["val_background_loss"] = background_sum / background_windows
+    return result

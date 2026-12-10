@@ -13,6 +13,8 @@ import torch
 from torch import Tensor, nn
 
 from flow3d.contracts import condition_cadence
+from flow3d.models.dimensionless_predictor import DimensionlessConditionedForecaster, DimensionlessPredictor
+
 
 def _positive_int(value: int, name: str, minimum: int = 1) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
@@ -170,6 +172,7 @@ def train_forecaster(
 
 
 _FORMAT = "flow3d.mode_res.channelwise.v1"
+_DIMENSIONLESS_FORMAT = "flow3d.dimensionless_predictor.v1"
 
 
 def save_forecaster(model: nn.Module, path: str | Path, *, metadata: dict | None = None) -> None:
@@ -179,7 +182,17 @@ def save_forecaster(model: nn.Module, path: str | Path, *, metadata: dict | None
         "format": _FORMAT, "channels": model.channels, "history_length": model.history_length,
         "state_dict": model.state_dict(), "metadata": json.loads(json.dumps(metadata or {}, allow_nan=False)),
     }
-    if not isinstance(model, ModeResForecaster):
+    if isinstance(model, DimensionlessConditionedForecaster):
+        predictor = model.predictor
+        scale_floor_uvw, scale_floor_p = predictor.scale_floors.tolist()
+        payload.update(
+            format=_DIMENSIONLESS_FORMAT, width=model.width, num_heads=model.num_heads,
+            patch_size=predictor.patch_size, spatiotemporal_depth=predictor.spatiotemporal_depth,
+            ffn_dim=predictor.ffn_dim, update_rule=model.update_rule, use_reynolds=model.use_reynolds,
+            use_actions=model.use_actions, action_dim=predictor.action_dim, scale_floor_uvw=scale_floor_uvw,
+            scale_floor_p=scale_floor_p, c_mu=predictor.c_mu, c_sigma=predictor.c_sigma,
+        )
+    elif not isinstance(model, ModeResForecaster):
         from flow3d.training.dynamics import ConditionedForecaster
 
         if not isinstance(model, ConditionedForecaster):
@@ -218,6 +231,20 @@ def load_forecaster(
                                       spatiotemporal_depth=payload["spatiotemporal_depth"],
                                       ffn_dim=payload.get("ffn_dim"),
                                       update_rule=payload.get("update_rule", "mode_res"))
+    elif payload.get("format") == _DIMENSIONLESS_FORMAT:
+        architecture = {key: payload[key] for key in (
+            "channels", "history_length", "width", "num_heads", "patch_size",
+            "spatiotemporal_depth", "ffn_dim", "use_reynolds", "use_actions",
+        )}
+        predictor_options = {key: payload[key] for key in (
+            "action_dim", "scale_floor_uvw", "scale_floor_p", "c_mu", "c_sigma",
+        )}
+        # The wrapper uses default predictor options. Build on meta to allocate only the saved weights.
+        with torch.device("meta"):
+            model = DimensionlessConditionedForecaster(**architecture, update_rule=payload["update_rule"])
+            model.dynamics = DimensionlessPredictor(**architecture, **predictor_options)
+        model.load_state_dict(payload["state_dict"], strict=True, assign=True)
+        return model.to(device).eval(), payload["metadata"]
     else:
         raise ValueError("unsupported Mode-Res checkpoint format")
     model.load_state_dict(payload["state_dict"], strict=True)

@@ -15,6 +15,7 @@ import torch
 from flow3d.contracts import condition_cadence
 from flow3d.data.latent_cache import export_latent_cache, load_evaluation_cache, load_latent_cache
 from flow3d.metrics.rollout import score_forecast_frame_si
+from flow3d.models.dimensionless_predictor import DimensionlessConditionedForecaster
 from flow3d.models.dynamics import validate_increment_factor
 from flow3d.training.dynamics import ConditionedForecaster, train_conditioned
 from flow3d.training.forecast import (
@@ -61,10 +62,19 @@ def decode_frame(decoder, z, b, geometry, spacing, device):
 
 @torch.inference_mode()
 def forecast_latents(model, segment, start, length, horizon, device, *, baseline=False, increment_factor=None):
+    """Forecast from observations already sampled at the cadence in the segment's conditions."""
     history = slice(start, start + length)
     z = torch.as_tensor(segment["z_clean"][history], device=device)
     b = torch.as_tensor(segment["b"][history], device=device)
-    dt_ctu = condition_cadence(segment["conditions"], "dt_ctu", required=True)
+    conditions = segment["conditions"]
+    if not baseline and isinstance(model, DimensionlessConditionedForecaster):
+        mode_res_prediction_options(model, increment_factor)
+        times_s = segment.get("time_physical_s") if model.use_actions else None
+        origins = None if times_s is None else [float(times_s[start + length - 1])]
+        learned_z, learned_b = model(z[None], b[None], [conditions], origins, horizon)
+        return learned_z[0], learned_b[0]
+
+    dt_ctu = condition_cadence(conditions, "dt_ctu", required=True)
     if baseline:
         if increment_factor is not None:
             raise ValueError("the Delta-z baseline uses the full observed increment")
@@ -73,7 +83,7 @@ def forecast_latents(model, segment, start, length, horizon, device, *, baseline
     if isinstance(model, ModeResForecaster):
         return rollout_latents(model, z, b, horizon, dt_ctu=dt_ctu)
     origin = float(segment["time_physical_s"][start + length - 1])
-    learned_z, learned_b = model(z[None], b[None], [segment["conditions"]], [origin], horizon, **options)
+    learned_z, learned_b = model(z[None], b[None], [conditions], [origin], horizon, **options)
     return learned_z[0], learned_b[0]
 
 
