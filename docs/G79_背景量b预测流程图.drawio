@@ -1,0 +1,275 @@
+<mxfile host="65bd71144e" compressed="false">
+    <diagram id="g79-background" name="G79 · 背景量 b 预测">
+        <mxGraphModel dx="1687" dy="862" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1740" pageHeight="1326" background="#FFFFFF" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="title" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=35;fontColor=#182C46;" value="&lt;b&gt;G79 如何预测下一步背景量 b&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="52" width="1470" x="56" y="31" as="geometry"/>
+                </mxCell>
+                <mxCell id="subtitle" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=17;fontColor=#47617E;" value="Hydrodisturb WorldModel · Stage 2 条件流匹配 · G17 冻结编解码器 · G79 coarse 权重" vertex="1">
+                    <mxGeometry height="24" width="1480" x="58" y="88" as="geometry"/>
+                </mxCell>
+                <mxCell id="axes" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=15;fontColor=#47617E;" value="B = 批量或集合成员数　　t = 当前模型节点　　空间轴顺序 Z × Y × X　　每帧 2,304 = 8 × 12 × 24 个空间 token" vertex="1">
+                    <mxGeometry height="24" width="1490" x="58" y="115" as="geometry"/>
+                </mxCell>
+                <mxCell id="encode-panel" parent="1" style="rounded=1;arcSize=7;fillColor=#F8FAFE;strokeColor=#CEDAEB;strokeWidth=1.25;movable=0;resizable=0;pointerEvents=0;" value="" vertex="1">
+                    <mxGeometry height="282" width="1648" x="46" y="158" as="geometry"/>
+                </mxCell>
+                <mxCell id="encode-panel-title" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=20;fontColor=#182C46;" value="&lt;b&gt;历史潜场与工况编码&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="29" width="950" x="70" y="170" as="geometry"/>
+                </mxCell>
+                <mxCell id="head-panel" parent="1" style="rounded=1;arcSize=7;fillColor=#FBF9FE;strokeColor=#DACFEA;strokeWidth=1.25;movable=0;resizable=0;pointerEvents=0;" value="" vertex="1">
+                    <mxGeometry height="421" width="1648" x="46" y="475" as="geometry"/>
+                </mxCell>
+                <mxCell id="head-panel-title" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=20;fontColor=#182C46;" value="&lt;b&gt;六维统计头&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="29" width="950" x="70" y="487" as="geometry"/>
+                </mxCell>
+                <mxCell id="roll-panel" parent="1" style="rounded=1;arcSize=7;fillColor=#FFFCF6;strokeColor=#E6D5BC;strokeWidth=1.25;movable=0;resizable=0;pointerEvents=0;" value="" vertex="1">
+                    <mxGeometry height="190" width="1648" x="46" y="938" as="geometry"/>
+                </mxCell>
+                <mxCell id="roll-panel-title" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=20;fontColor=#182C46;" value="&lt;b&gt;物理步输出与自由滚动&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="29" width="950" x="70" y="950" as="geometry"/>
+                </mxCell>
+                <mxCell id="training-panel" parent="1" style="rounded=1;arcSize=7;fillColor=#FAFCFE;strokeColor=#D9E1EB;strokeWidth=1.25;movable=0;resizable=0;pointerEvents=0;" value="" vertex="1">
+                    <mxGeometry height="127" width="1648" x="46" y="1150" as="geometry"/>
+                </mxCell>
+                <mxCell id="training-panel-title" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=20;fontColor=#182C46;" value="&lt;b&gt;训练监督&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="29" width="950" x="70" y="1162" as="geometry"/>
+                </mxCell>
+                <mxCell id="z-history" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;四帧潜场 z&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;G17 编码逐帧归一化后的 CFD&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 256, 8, 12, 24]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="85" width="270" x="75" y="213" as="geometry"/>
+                </mxCell>
+                <mxCell id="z-project" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;展平空间 · Linear 256 → 64&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;给空间 token 加 3D 位置编码&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 2304, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="85" width="267" x="389" y="213" as="geometry"/>
+                </mxCell>
+                <mxCell id="append" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;每帧拼接 5 个条件槽&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;沿 token 轴拼接 2304 + 5&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 2309, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="85" width="271" x="728" y="213" as="geometry"/>
+                </mxCell>
+                <mxCell id="clean" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;Clean Track&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;加物理时间编码&lt;br/&gt;空间注意力 → 因果时序注意力&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 2309, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="85" width="276" x="1051" y="213" as="geometry"/>
+                </mxCell>
+                <mxCell id="last-spatial" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;取末帧的空间 token&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;末帧前 2304 个位置&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 2304, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="85" width="283" x="1381" y="213" as="geometry"/>
+                </mxCell>
+                <mxCell id="exogenous" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EDF7F3;strokeColor=#88B6A6;fontColor=#235949;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;已知工况与历史前缀&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;文本、物性与几何、步长&lt;br/&gt;动作、历史流态&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="77" width="270" x="75" y="335" as="geometry"/>
+                </mxCell>
+                <mxCell id="condition" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EDF7F3;strokeColor=#88B6A6;fontColor=#235949;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;逐帧编码 5 个条件槽&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;历史流态读各帧的因果 z、b 前缀&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 5, 256]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="77" width="267" x="389" y="335" as="geometry"/>
+                </mxCell>
+                <mxCell id="slots" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EDF7F3;strokeColor=#88B6A6;fontColor=#235949;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;条件投影 256 → 64&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;加槽位嵌入&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 5, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="77" width="271" x="728" y="335" as="geometry"/>
+                </mxCell>
+                <mxCell id="b-history" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;四帧历史背景量 b&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;在各帧流体掩码内统计&lt;br/&gt;μ&lt;sub&gt;u&lt;/sub&gt;, μ&lt;sub&gt;v&lt;/sub&gt;, μ&lt;sub&gt;w&lt;/sub&gt;, μ&lt;sub&gt;p&lt;/sub&gt; · σ&lt;sub&gt;uvw&lt;/sub&gt;, σ&lt;sub&gt;p&lt;/sub&gt;&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="86" width="270" x="75" y="537" as="geometry"/>
+                </mxCell>
+                <mxCell id="relative" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;每帧相对末帧 bₜ&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;按末帧尺度归一化的均值差 + 对数尺度比&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="86" width="307" x="389" y="537" as="geometry"/>
+                </mxCell>
+                <mxCell id="flat" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;展平 4 帧 × 6 项&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 24]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="86" width="243" x="745" y="537" as="geometry"/>
+                </mxCell>
+                <mxCell id="slot-last" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EDF7F3;strokeColor=#88B6A6;fontColor=#235949;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;末帧条件投影&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;取 5 个槽，展平后做 Linear 320 → 64&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 5, 64] → [B, 320] → [B, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="86" width="291" x="1040" y="537" as="geometry"/>
+                </mxCell>
+                <mxCell id="pool" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;条件广播相加 · 空间均值池化&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;条件广播到每个空间 token&lt;br/&gt;再沿 2304 个空间位置取均值&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 2304, 64] → [B, 64]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="86" width="283" x="1381" y="537" as="geometry"/>
+                </mxCell>
+                <mxCell id="concat" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;拼接两路特征&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;池化的潜场特征 ⊕ 展平的背景历史&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 64] ⊕ [B, 24] → [B, 88]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="94" width="270" x="95" y="716" as="geometry"/>
+                </mxCell>
+                <mxCell id="mlp" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;背景量 MLP 得 rate&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;Linear → GELU → Linear&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 88] → [B, 64] → [B, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="94" width="248" x="408" y="716" as="geometry"/>
+                </mxCell>
+                <mxCell id="increment" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;乘步长并限幅&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;q = tanh(Δt* × rate)&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;rate、q 均为 [B, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="94" width="242" x="700" y="716" as="geometry"/>
+                </mxCell>
+                <mxCell id="update" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;相对末帧 bₜ 更新&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;前 4 项：均值 + 末帧通道尺度 × q&lt;br/&gt;后 2 项：锚定 softplus，保持尺度为正&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4] ⊕ [B, 2]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="94" width="376" x="985" y="716" as="geometry"/>
+                </mxCell>
+                <mxCell id="b-pred" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#644B85;strokeColor=#644B85;fontColor=#FFFFFF;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;下一步背景量 b̂ₜ₊₁&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;四均值 · 两正尺度 · SI 单位&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="94" width="253" x="1411" y="716" as="geometry"/>
+                </mxCell>
+                <mxCell id="anchor" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=16;" value="&lt;b&gt;取末帧 bₜ&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:14px&quot;&gt;用作均值与尺度的更新基准&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:14px&quot;&gt;&lt;b&gt;[B, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="54" width="270" x="95" y="822" as="geometry"/>
+                </mxCell>
+                <mxCell id="dt" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F5F7FA;strokeColor=#ACBACB;fontColor=#3A4D65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=16;" value="&lt;b&gt;无量纲物理步长 Δt*&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:14px&quot;&gt;&lt;b&gt;[B, 1] 广播到 6 项&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="48" width="242" x="700" y="826" as="geometry"/>
+                </mxCell>
+                <mxCell id="flow-z" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;并行预测潜场 ẑₜ₊₁&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;历史 K/V，zₜ 加噪，Euler 积分 4 次&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 256, 8, 12, 24]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="89" width="303" x="75" y="994" as="geometry"/>
+                </mxCell>
+                <mxCell id="pair" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#FFF5E7;strokeColor=#C9A572;fontColor=#6C4420;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;下一步状态&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;同一成员的 (ẑₜ₊₁, b̂ₜ₊₁)&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;潜场 [B, 256, 8, 12, 24] · 背景 [B, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="89" width="321" x="430" y="994" as="geometry"/>
+                </mxCell>
+                <mxCell id="roll" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#FFF5E7;strokeColor=#C9A572;fontColor=#6C4420;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;更新四帧窗口&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;移出最早一帧，追加本步的 ẑ、b̂&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;z 保留 4 帧 · b 保留 4 × 6 项&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="89" width="344" x="823" y="994" as="geometry"/>
+                </mxCell>
+                <mxCell id="decode" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#EFF5FD;strokeColor=#8EA9D0;fontColor=#203F65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=18;" value="&lt;b&gt;G17 解码并恢复 SI 流场&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:15px&quot;&gt;每个成员用自己的 b̂ 恢复均值与尺度&lt;/span&gt;&lt;br/&gt;&lt;span style=&quot;font-size:16px&quot;&gt;&lt;b&gt;[B, 4, 64, 96, 192] · 通道为 u, v, w, p&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="89" width="433" x="1231" y="994" as="geometry"/>
+                </mxCell>
+                <mxCell id="loop-label" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=15;fontColor=#8C5D29;" value="下一模型步复用同一统计头" vertex="1">
+                    <mxGeometry height="22" width="420" x="70" y="1086" as="geometry"/>
+                </mxCell>
+                <mxCell id="true-frame" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F5F7FA;strokeColor=#ACBACB;fontColor=#3A4D65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=16;" value="&lt;b&gt;目标时刻 CFD 四场&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:14px&quot;&gt;&lt;b&gt;[B, 4, 64, 96, 192]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="48" width="326" x="75" y="1200" as="geometry"/>
+                </mxCell>
+                <mxCell id="true-b" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F5F7FA;strokeColor=#ACBACB;fontColor=#3A4D65;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=16;" value="&lt;b&gt;流体掩码内统计真实 b&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:14px&quot;&gt;&lt;b&gt;[B, 6]&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="48" width="310" x="452" y="1200" as="geometry"/>
+                </mxCell>
+                <mxCell id="b-loss" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;rounded=1;arcSize=13;fillColor=#F4F0FC;strokeColor=#AD9ACB;fontColor=#4E376C;strokeWidth=1.35;align=center;verticalAlign=middle;spacing=4;fontSize=16;" value="&lt;b&gt;六项归一化 MSE&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:14px&quot;&gt;&lt;b&gt;比较 b̂ 与真实 b，按起报帧速度和压力尺度归一化&lt;/b&gt;&lt;/span&gt;" vertex="1">
+                    <mxGeometry height="48" width="513" x="817" y="1200" as="geometry"/>
+                </mxCell>
+                <mxCell id="sources" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=13;fontColor=#60748C;" value="代码依据  ·  models/flow_matching.py  ·  models/dynamics.py  ·  training/flow_matching.py  ·  scripts/predict_g79_cadence.py" vertex="1">
+                    <mxGeometry height="20" width="1550" x="57" y="1292" as="geometry"/>
+                </mxCell>
+                <mxCell id="z-embed" edge="1" parent="1" source="z-history" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="z-project">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="space-append" edge="1" parent="1" source="z-project" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="append">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="clean-in" edge="1" parent="1" source="append" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="clean">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="clean-out" edge="1" parent="1" source="clean" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="last-spatial">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="condition-in" edge="1" parent="1" source="exogenous" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#548B79;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="condition">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="condition-embed" edge="1" parent="1" source="condition" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#548B79;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="slots">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="slots-append" edge="1" parent="1" source="slots" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#548B79;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="append">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="slots-head" edge="1" parent="1" source="slots" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#548B79;endArrow=block;endSize=7;endFill=1;exitX=0.81;exitY=1;entryX=0.5;entryY=0;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="slot-last">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="947.5" y="456"/>
+                            <mxPoint x="1185.5" y="456"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="spatial-head" edge="1" parent="1" source="last-spatial" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="pool">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="condition-broadcast" edge="1" parent="1" source="slot-last" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#548B79;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="pool">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="relative-in" edge="1" parent="1" source="b-history" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="relative">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="relative-flat" edge="1" parent="1" source="relative" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="flat">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="relative-concat" edge="1" parent="1" source="flat" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0.27;entryY=0;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="concat">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="866.5" y="655"/>
+                            <mxPoint x="167.9" y="655"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="context-concat" edge="1" parent="1" source="pool" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0.73;entryY=0;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="concat">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1522.5" y="684"/>
+                            <mxPoint x="292.1" y="684"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="mlp-in" edge="1" parent="1" source="concat" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="mlp">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="mlp-out" edge="1" parent="1" source="mlp" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="increment">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="bounded-update" edge="1" parent="1" source="increment" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="update">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="b-out" edge="1" parent="1" source="update" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="b-pred">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="take-anchor" edge="1" parent="1" source="b-history" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=0;exitY=0.75;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" target="anchor">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="61" y="601.5"/>
+                            <mxPoint x="61" y="849"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="anchor-update" edge="1" parent="1" source="anchor" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=1;exitDx=0;exitDy=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" target="update">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="230" y="885"/>
+                            <mxPoint x="1173" y="885"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="scale-by-step" edge="1" parent="1" source="dt" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#74859A;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="increment">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="z-pair" edge="1" parent="1" source="flow-z" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="pair">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="b-pair" edge="1" parent="1" source="b-pred" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=2.1;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="pair">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1537.5" y="919"/>
+                            <mxPoint x="590.5" y="919"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="pair-roll" edge="1" parent="1" source="pair" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#AB773C;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="roll">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="pair-decode" edge="1" parent="1" source="pair" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#5D7FAC;endArrow=block;endSize=7;endFill=1;exitX=0.8;exitY=0;entryX=0.5;entryY=0;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="decode">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="686.8" y="978"/>
+                            <mxPoint x="1447.5" y="978"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="roll-z" edge="1" parent="1" source="roll" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.9;strokeColor=#AB773C;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" target="z-history">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="995" y="1112"/>
+                            <mxPoint x="26" y="1112"/>
+                            <mxPoint x="26" y="255.5"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="roll-b" edge="1" parent="1" source="roll" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.9;strokeColor=#AB773C;endArrow=block;endSize=7;endFill=1;exitX=0.5;exitY=1;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" target="b-history">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="995" y="1112"/>
+                            <mxPoint x="26" y="1112"/>
+                            <mxPoint x="26" y="580"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="fit-target" edge="1" parent="1" source="true-frame" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#74859A;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="true-b">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="target-loss" edge="1" parent="1" source="true-b" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#74859A;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;" target="b-loss">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="prediction-loss" edge="1" parent="1" source="b-pred" style="edgeStyle=segmentEdgeStyle;rounded=1;html=1;strokeWidth=1.65;strokeColor=#8267A8;endArrow=block;endSize=7;endFill=1;exitX=1;exitY=0.5;entryX=1;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;dashed=1;dashPattern=6 4;" target="b-loss">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1681" y="763"/>
+                            <mxPoint x="1681" y="1224"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="loss-arrow" parent="1" style="html=1;whiteSpace=wrap;fontFamily=Noto Sans CJK SC, WenQuanYi Zen Hei, sans-serif;text;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;fontSize=15;fontColor=#694F8B;" value="统计头预测" vertex="1">
+                    <mxGeometry height="22" width="200" x="1420" y="1194" as="geometry"/>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+</mxfile>
