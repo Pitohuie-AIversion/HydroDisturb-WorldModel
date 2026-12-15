@@ -13,9 +13,9 @@ import torch
 from flow3d.data.stage1_sources import PROJECT_SOURCES
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.models.flow_matching import FlowMatchingForecaster
-from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, sha256_file, sha256_json
 from run_architecture_probe_pipeline import read
-from train_matched_stage1 import arm_config
+from train_matched_stage1 import archived_save_interval, arm_config
 from verify_candidate_resume import model_state_sha256
 
 
@@ -131,7 +131,8 @@ def verify_stage1(directory, arm, spec, batch, identity, orders, preflight):
     evidence = read(directory / "stage1_evidence.json")
     reg = read(directory / "stage1_protocol.json")
     summary = read(directory / "stage1/training_summary.json")
-    cfg = arm_config(arm, batch, seed=spec["seed"], epochs=spec["epochs"])
+    interval = archived_save_interval(reg) or DEFAULT_CHECKPOINT_INTERVAL
+    cfg = arm_config(arm, batch, seed=spec["seed"], epochs=spec["epochs"], save_interval=interval)
     cfg["training"].update(split_sha256=sha256_json(identity), save_dir=reg["config"]["training"]["save_dir"])
     if (reg["arm"] != arm or reg["config"] != cfg or reg["split_sha256"] != sha256_json(identity)
             or reg["final_epoch"] != spec["epochs"] or reg["script_sha256"] != preflight["source_hashes"]["initializer_sha256"]

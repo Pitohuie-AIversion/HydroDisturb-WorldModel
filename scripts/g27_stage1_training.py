@@ -12,15 +12,17 @@ from flow3d.training.artifact import build_stage1_contract
 from flow3d.training.trainer import Flow3DStage1Trainer
 from run_architecture_probe_pipeline import isolated_gradients, read, stage1_samples, write
 from run_g25_stage1_seed_repeats import check
-from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, sha256_file, sha256_json
 from train_g22_mode_res import register
-from train_matched_stage1 import TEMPLATE, arm_config, initial_model
+from train_matched_stage1 import (PREVIOUS_BLACKWELL_TEMPLATE_SHA256, TEMPLATE, archived_save_interval,
+    arm_config, initial_model)
 from verify_candidate_resume import model_state_sha256
 from verify_matched_head_budget import expected_frame_orders
 
 ARM = 'rms_b'
 TAIL = 're200k_wm_50steps.h5'
 PREFIX = 're200k_wm_prefix_1_626.h5'
+PREVIOUS_G27_TRAINER_SHA256 = 'a6c7be0a5d50539ae7e0f284d18f9144e291baf9e12d7cb1d26dc5f4ecf0f782'
 
 
 def schedule(original, seed):
@@ -69,17 +71,30 @@ class ScheduledFrames(Sampler):
         return 90
 
 
+def registered_interval(directory):
+    registration = directory/'stage1_protocol.json'
+    if not registration.is_file():
+        return None
+    return archived_save_interval(read(registration), (PREVIOUS_G27_TRAINER_SHA256,))
+
+
 def configuration(directory, seed, identity):
-    cfg = arm_config(ARM,24,epochs=60,seed=seed)
+    cfg = arm_config(ARM,24,epochs=60,seed=seed,save_interval=registered_interval(directory) or DEFAULT_CHECKPOINT_INTERVAL)
     cfg['training'].update(eligible_files=sorted(identity['files']), split_sha256=sha256_json(identity),
                            save_dir=str(directory/'stage1'))
     return cfg
 
 
 def protocol(directory, run, seed, study, identity):
+    study_trainer = study.get('source_sha256', {}).get('scripts/g27_stage1_training.py')
+    current_trainer = sha256_file(Path(__file__))
+    archived = registered_interval(directory) is not None and study_trainer == PREVIOUS_G27_TRAINER_SHA256
+    check(archived or study_trainer == current_trainer, 'Stage 1 trainer differs from the registered G27 study')
     return {'format':'flow3d.g27.stage1.v1','arm':ARM,'config':configuration(directory,seed,identity),
-            'stage1_template_sha256':sha256_file(TEMPLATE),'study_sha256':sha256_file(run/'study_design.json'),
-            'script_sha256':sha256_file(Path(__file__)),'split_sha256':sha256_json(identity),
+            'stage1_template_sha256':PREVIOUS_BLACKWELL_TEMPLATE_SHA256 if archived else sha256_file(TEMPLATE),
+            'study_sha256':sha256_file(run/'study_design.json'),
+            'script_sha256':PREVIOUS_G27_TRAINER_SHA256 if archived else current_trainer,
+            'split_sha256':sha256_json(identity),
             'schedule_sha256':study['schedules'][str(seed)]['frames_sha256'],'final_epoch':60,
             'source':'matched random initialization; three Stage 1 solver ancestors; added same-ancestor prefix',
             'checkpoint_selection':'fixed epoch 60; Stage 1 internal validation only at the final epoch'}
@@ -88,6 +103,12 @@ def protocol(directory, run, seed, study, identity):
 def train(directory, run, seed, study, identity, orders):
     registration = protocol(directory,run,seed,study,identity)
     register(directory/'stage1_protocol.json',registration)
+    current_trainer = sha256_file(Path(__file__))
+    if registration['script_sha256'] != current_trainer:
+        register(directory/'stage1_resume_source.json', {
+            'registered_script_sha256': registration['script_sha256'],
+            'resume_script_sha256': current_trainer,
+        })
     cfg = registration['config']
     save_dir = directory/'stage1'
     torch.set_num_threads(16)

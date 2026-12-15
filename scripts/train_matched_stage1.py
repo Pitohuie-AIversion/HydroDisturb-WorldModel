@@ -14,7 +14,7 @@ from flow3d.data.schema import load_yaml_or_json_config
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.artifact import build_stage1_contract
 from flow3d.training.trainer import Flow3DStage1Trainer
-from stage1.io.checkpoint import CheckpointManager, sha256_file, sha256_json
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, sha256_file, sha256_json
 from run_architecture_probe_pipeline import isolated_gradients, read, stage1_samples, write
 from verify_candidate_resume import model_state_sha256
 
@@ -26,10 +26,12 @@ ARMS = {
 }
 SUPPORTED_ARMS = {**ARMS, "rms_b_expanded": ARMS["rms_b"]}
 G17_TRAINER_SHA256 = "0008cb762b046aa02084c967d857dbe0fd6d4370b9ac91c1e256ed7e3eadf2ab"
+PREVIOUS_MATCHED_TRAINER_SHA256 = "a1c0cc52d89a51acc4097ed97980e9455333082095bc37269ac4cff129163875"
+PREVIOUS_BLACKWELL_TEMPLATE_SHA256 = "4916eba69ac3e59b65f28d8567b58802d494d06e6cfc73a351344ffaa95c7e6a"
 STAGE1_FILES = {"re1m_wm_50steps.h5", "re200k_wm_50steps.h5", "re350k_wm_50steps.h5"}
 
 
-def arm_config(arm, batch_size, *, epochs=60, seed=42):
+def arm_config(arm, batch_size, *, epochs=60, seed=42, save_interval=DEFAULT_CHECKPOINT_INTERVAL):
     if min(batch_size, epochs) < 1:
         raise ValueError("positive batch size and epoch budget required")
     cfg = load_yaml_or_json_config(TEMPLATE)
@@ -46,7 +48,7 @@ def arm_config(arm, batch_size, *, epochs=60, seed=42):
                            min_epochs=epochs, scheduler="constant", ema=False, learning_rate=2e-4,
                            betas=[.9, .95], weight_decay=1e-4, optimizer="AdamW",
                            eligible_files=sorted(STAGE1_FILES), eval_interval=epochs,
-                           save_interval=max(1, math.ceil(epochs/4)))
+                           save_interval=save_interval)
     return cfg
 
 
@@ -106,6 +108,16 @@ class EpochOrder(Sampler):
         return self.length
 
 
+def archived_save_interval(registration, trainer_hashes=(G17_TRAINER_SHA256, PREVIOUS_MATCHED_TRAINER_SHA256)):
+    """Return the original cadence only for registrations from the known older trainers."""
+    if (registration.get("script_sha256") not in trainer_hashes
+            or registration.get("stage1_template_sha256") != PREVIOUS_BLACKWELL_TEMPLATE_SHA256):
+        return None
+    training = registration["config"]["training"]
+    interval = math.ceil(training["max_epochs"] / 4)
+    return interval if interval > 0 and training["save_interval"] == interval else None
+
+
 def check_resume_registration(saved, requested):
     """Validate the original run settings and preserve its trainer provenance on resume."""
     if saved == requested:
@@ -115,6 +127,14 @@ def check_resume_registration(saved, requested):
     if (saved["arm"] in ARMS and saved["script_sha256"] == G17_TRAINER_SHA256
             and saved == {**requested, "script_sha256": G17_TRAINER_SHA256}):
         return {"registered_script_sha256": G17_TRAINER_SHA256, "resume_script_sha256": requested["script_sha256"]}
+    saved_interval = archived_save_interval(saved)
+    if saved_interval is not None:
+        previous = deepcopy(requested)
+        previous["config"]["training"]["save_interval"] = saved_interval
+        previous["stage1_template_sha256"] = PREVIOUS_BLACKWELL_TEMPLATE_SHA256
+        previous["script_sha256"] = saved["script_sha256"]
+        if saved == previous:
+            return {"registered_script_sha256": saved["script_sha256"], "resume_script_sha256": requested["script_sha256"]}
     raise ValueError("existing registration requires identical settings and a compatible trainer")
 
 
@@ -138,13 +158,28 @@ def train(args, root, out):
     if registration.exists():
         if not args.resume:
             raise ValueError("existing registration requires --resume")
-        transition = check_resume_registration(read(registration), protocol)
+        registered = read(registration)
+        transition = check_resume_registration(registered, protocol)
         if transition is not None:
             receipt = out / "stage1_resume_source.json"
-            if receipt.is_file() and read(receipt) != transition:
-                raise ValueError("continuation trainer differs from the registered migration")
-            if not receipt.exists():
+            if receipt.is_file():
+                previous = read(receipt)
+                prior_g17_resume = registered["script_sha256"] == G17_TRAINER_SHA256 and previous == {
+                    "registered_script_sha256": G17_TRAINER_SHA256,
+                    "resume_script_sha256": PREVIOUS_MATCHED_TRAINER_SHA256,
+                }
+                if previous != transition and not prior_g17_resume:
+                    raise ValueError("continuation trainer differs from the registered migration")
+                if prior_g17_resume:
+                    checkpoint_interval_receipt = out / "stage1_checkpoint_interval_resume_source.json"
+                    if checkpoint_interval_receipt.is_file() and read(checkpoint_interval_receipt) != transition:
+                        raise ValueError("continuation trainer differs from the checkpoint-interval migration")
+                    if not checkpoint_interval_receipt.exists():
+                        write(checkpoint_interval_receipt, transition)
+            else:
                 write(receipt, transition)
+        cfg = registered["config"]
+        protocol = registered
     else:
         if run.exists() or (out / "stage1_evidence.json").exists():
             raise FileExistsError("existing training outputs without matching registration")

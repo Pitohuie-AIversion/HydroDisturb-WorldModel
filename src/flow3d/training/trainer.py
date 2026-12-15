@@ -25,7 +25,7 @@ from flow3d.physics.boundary import first_fluid_shell_mask
 from flow3d.physics.torch_operators import torch_div_h
 from flow3d.training.field_losses import stat_consistency_loss, vorticity_loss
 from flow3d.training.probe import physics_probe_losses
-from stage1.io.checkpoint import CheckpointManager, CheckpointStateError
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, CheckpointStateError
 
 if TYPE_CHECKING:
     from flow3d.training.validation_diagnostics import Stage1ReconstructionDiagnostics
@@ -622,7 +622,7 @@ class Flow3DStage1Trainer:
         val_loader: DataLoader | None = None,
         epochs: int = 50,
         eval_interval: int = 5,
-        save_interval: int = 10,
+        save_interval: int = DEFAULT_CHECKPOINT_INTERVAL,
         log_callback: Any | None = None,
         step_callback: Callable[[int, Flow3DTrainMetrics], None] | None = None,
         *,

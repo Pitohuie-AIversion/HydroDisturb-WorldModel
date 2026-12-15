@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader
 from flow3d.data.dataset import collate_flow3d_stage1
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, Stage1TensorBoard
 from flow3d.training.trainer import Flow3DStage1Trainer
-from stage1.io.checkpoint import CheckpointManager
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager
 
 
 class _RankFrames:
@@ -119,7 +119,8 @@ def fit_stage1(ae, optimizer, train_frames, val_frames, orders, manifest, config
                       flush=True)
 
         trainer.fit(
-            train_loader, val_loader, epochs=len(orders), eval_interval=1, save_interval=1,
+            train_loader, val_loader, epochs=len(orders), eval_interval=1,
+            save_interval=config["training"].get("save_interval", DEFAULT_CHECKPOINT_INTERVAL),
             log_callback=tb.log_epoch if tb is not None else None,
             step_callback=log_step if tb is not None else None,
             diagnostic_interval=1 if tb is not None else 0,

@@ -26,7 +26,7 @@ from flow3d.data.schema import load_yaml_or_json_config
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, Stage1TensorBoard
 from flow3d.training.trainer import Flow3DStage1Trainer
-from stage1.io.checkpoint import CheckpointManager, sha256_file
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, sha256_file
 
 
 def load_inputs(archive):
@@ -125,7 +125,7 @@ def run(archive, output):
     checkpoints = output / "checkpoints"
     config["training"].update(
         tensorboard=True, tensorboard_step_every=DEFAULT_STEP_INTERVAL,
-        tensorboard_diagnostics_every=1, save_dir=str(checkpoints),
+        tensorboard_diagnostics_every=1, save_dir=str(checkpoints), save_interval=DEFAULT_CHECKPOINT_INTERVAL,
     )
     # A830/A854 used this same soft divergence term alongside normalized velocity and pressure MSE.
     config["loss"]["divergence_weight"] = reference["config"]["loss"]["divergence_weight"]
@@ -208,7 +208,7 @@ def run(archive, output):
         started = perf_counter()
         history = trainer.fit(
             loader, val_loader, epochs=epochs, eval_interval=budget["validation_interval_epochs"],
-            save_interval=1, step_callback=log_step, log_callback=log_epoch,
+            save_interval=config["training"]["save_interval"], step_callback=log_step, log_callback=log_epoch,
             diagnostic_interval=1, diagnostic_callback=tb.log_diagnostics,
         )
         torch.cuda.synchronize()

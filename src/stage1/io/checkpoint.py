@@ -43,6 +43,7 @@ except Exception:  # pragma: no cover - exercised only without torch installed
 
 FORMAT_VERSION = 2
 MANIFEST_VERSION = 2
+DEFAULT_CHECKPOINT_INTERVAL = 20
 
 
 class CheckpointError(RuntimeError):

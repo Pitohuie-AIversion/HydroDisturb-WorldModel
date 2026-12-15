@@ -22,7 +22,7 @@ from flow3d.models.flow_matching import FlowMatchingForecaster
 from flow3d.training.forecast_diagnostics import write_forecast_snapshot
 from flow3d.training.joint_forecast import JointForecast, step_batch, validate
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, Stage1TensorBoard
-from stage1.io.checkpoint import CheckpointManager, sha256_file
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, sha256_file
 
 
 HISTORY, HORIZON, SEED = 4, 2, 42
@@ -112,6 +112,10 @@ def record_validation(tb, result, step):
 
 
 def fit(model, optimizer, train, val, geometry, config, output):
+    epochs = config["epochs"]
+    save_interval = config.get("save_interval", DEFAULT_CHECKPOINT_INTERVAL)
+    if save_interval < 1:
+        raise ValueError("Stage 2 checkpoint interval must be positive")
     manager = CheckpointManager(output / "checkpoints", CHECKPOINT_NAME, contract=config["contract"])
     condition = config["condition"]
     spacing_m = config["stage1_config"]["grid"]["spacing_zyx_m"]
@@ -130,7 +134,7 @@ def fit(model, optimizer, train, val, geometry, config, output):
         print("INITIAL VALIDATION", initial, flush=True)
         history = []
         torch.cuda.reset_peak_memory_stats(device)
-        for epoch in range(1, config["epochs"] + 1):
+        for epoch in range(1, epochs + 1):
             model.train()
             loss_sum = matching_sum = 0.
             snapshot_step = None
@@ -177,12 +181,13 @@ def fit(model, optimizer, train, val, geometry, config, output):
             record_validation(tb, result, step)
             best = result["val_loss"] < best_loss
             best_loss = min(best_loss, result["val_loss"])
-            manager.save_checkpoint(
-                epoch, step, model, optimizer, config=config, metrics=result, is_best=best,
-                dataloader_state={"generator_state": train.generator.get_state(),
-                                  "noise_generator_state": noise_rng.get_state()},
-            )
             history.append(result)
+            if best or epoch == epochs or epoch % save_interval == 0:
+                manager.save_checkpoint(
+                    epoch, step, model, optimizer, config=config, metrics=result, is_best=best,
+                    dataloader_state={"generator_state": train.generator.get_state(),
+                                      "noise_generator_state": noise_rng.get_state()},
+                )
             write_json(output / "training_summary.json", {
                 "config": config, "global_steps": step, "history": history, "initial_validation": initial,
                 "best_checkpoint": json.loads(manager.best_pointer_path.read_text()),
@@ -250,6 +255,7 @@ def main():
         "source_sigma": model.dynamics.source_sigma, "flow_loss_weight": FLOW_LOSS_WEIGHT,
         "inference_seed": SEED + 3,
         "batch_size": args.batch_size, "seed": SEED, "precision": "bf16", "epochs": args.epochs,
+        "save_interval": DEFAULT_CHECKPOINT_INTERVAL,
         "train_windows": len(train), "val_windows": len(val),
         "total_updates": len(loaders[0]) * args.epochs, "lr_dynamics": lr, "lr_ae": 0.1 * lr,
     }

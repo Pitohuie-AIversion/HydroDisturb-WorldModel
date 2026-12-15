@@ -73,6 +73,32 @@ def test_only_registered_g17_trainer_may_resume_without_rewriting_settings(train
         training.check_resume_registration({**saved, "arm": "rms_b_expanded"}, {**requested, "arm": "rms_b_expanded"})
 
 
+def test_new_checkpoint_cadence_preserves_a_known_previous_registration(training):
+    requested = {
+        "arm": "rms_b",
+        "script_sha256": "current-trainer",
+        "stage1_template_sha256": "current-template",
+        "config": training.arm_config("rms_b", 24),
+    }
+    assert requested["config"]["training"]["save_interval"] == 20
+
+    saved = deepcopy(requested)
+    saved["script_sha256"] = training.PREVIOUS_MATCHED_TRAINER_SHA256
+    saved["stage1_template_sha256"] = training.PREVIOUS_BLACKWELL_TEMPLATE_SHA256
+    saved["config"]["training"]["save_interval"] = 15
+    assert training.archived_save_interval(saved) == 15
+    assert training.check_resume_registration(saved, requested) == {
+        "registered_script_sha256": saved["script_sha256"],
+        "resume_script_sha256": requested["script_sha256"],
+    }
+    changed_data = deepcopy(saved)
+    changed_data["config"]["training"]["batch_size"] = 12
+    with pytest.raises(ValueError, match="identical settings"):
+        training.check_resume_registration(changed_data, requested)
+    with pytest.raises(ValueError, match="identical settings"):
+        training.check_resume_registration({**saved, "stage1_template_sha256": "unknown"}, requested)
+
+
 def test_benchmark_only_selects_a_batch_completed_by_both_requested_arms(training, monkeypatch, tmp_path):
     benchmark = importlib.import_module("benchmark_matched_stage1")
     output = tmp_path / "benchmark.json"

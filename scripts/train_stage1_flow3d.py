@@ -39,7 +39,7 @@ from flow3d.models import (
 from flow3d.training.trainer import Flow3DStage1Trainer
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, Stage1TensorBoard
 from flow3d.training.artifact import build_stage1_contract, configure_stage1_resume
-from stage1.io.checkpoint import CheckpointManager, sha256_json
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, CheckpointManager, sha256_json
 
 if torch_available():
     import torch
@@ -175,7 +175,7 @@ def parse_args() -> argparse.Namespace:
         "--save-interval",
         type=int,
         default=None,
-        help="Epoch interval between saving checkpoints",
+        help=f"Epoch interval between periodic checkpoints (default: config or {DEFAULT_CHECKPOINT_INTERVAL})",
     )
     parser.add_argument(
         "--seed",
@@ -297,7 +297,7 @@ def main() -> None:
     epochs = int(train_cfg.get("max_epochs", train_cfg.get("epochs", 50)))
     learning_rate = float(train_cfg.get("learning_rate", 2e-4))
     eval_interval = int(train_cfg.get("eval_interval", 5))
-    save_interval = int(train_cfg.get("save_interval", 10))
+    save_interval = int(train_cfg.get("save_interval", DEFAULT_CHECKPOINT_INTERVAL))
     schedule = train_cfg.get("scheduler", "cosine")
     if schedule not in {"warmup_plateau", "cosine"}:
         raise ValueError(f"Unknown training scheduler: {schedule}")

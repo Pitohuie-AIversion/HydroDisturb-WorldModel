@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EncDec 训练面板</title>
+  <link rel="stylesheet" href="/panels.css">
+  <script type="module" src="/panels.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">▥</span> EncDec <span class="product">训练面板</span></div>
+    <div class="toolbar">
+      <a id="source" target="_blank" rel="noopener" hidden>原生 TensorBoard ↗</a>
+      <button id="refresh" type="button">重新加载</button>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <details class="runs">
+        <summary id="run-summary">实验运行</summary>
+        <label class="run-search"><input type="search" id="run-filter" placeholder="搜索运行名" aria-label="搜索运行名"></label>
+        <div id="runs"></div>
+      </details>
+      <nav aria-label="指标面板" id="panels"></nav>
+    </aside>
+    <main>
+      <div class="main-header">
+        <div>
+          <div id="breadcrumb"></div>
+          <h1 id="heading">训练指标</h1>
+        </div>
+        <span id="status" role="status"></span>
+      </div>
+      <div id="selection" class="selection" aria-label="当前选中的运行"></div>
+      <div id="cards" class="cards"></div>
+    </main>
+  </div>
+</body>
+</html>

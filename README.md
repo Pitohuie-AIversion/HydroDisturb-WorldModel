@@ -220,9 +220,19 @@ OMP_NUM_THREADS=16 MKL_NUM_THREADS=16 OPENBLAS_NUM_THREADS=2 \
 
 面板以一个实验对应一个运行目录，Stage 1 和 Stage 2 共用这个运行名。运行名由雷诺数、模型、训练阶段、预测器结构、GPU 数和每卡批量组成。例如 `Re350000 - DC-AE - Stage 1+2 - 2 layers - width 64 - FFN 256 - 1 GPU - batch 4 per GPU`。只训练 Stage 1 时写作 `Re350000 - DC-AE - Stage 1 - 1 GPU - batch 4 per GPU`。同一配置另起实验时，从第二次起追加 ` - run 02` 等序号。续训沿用原运行名。时间戳和随机后缀仅用于内部文件。
 
-指标保留原来的名字，固定加一次阶段前缀。例如训练损失为 `stage1/step/loss`，预测验证损失为 `stage2/validation/forecast_loss`，一步预测的中跨切片为 `stage2/step_ahead_1/midspan_xy`。不同实验用完全相同的 tag 记录同一指标，选中多个运行即可在同一图里比较。横轴统一为各阶段自己的优化器更新步数，Stage 1 的轮末指标按实际更新步数显示，Stage 2 从自己的第 0 步开始计数，续训继续累加本阶段的步数。
+指标保留原来的名字，固定加一次阶段前缀。例如训练损失为 `stage1/step/loss`，预测验证损失为 `stage2/validation/forecast_loss`，两步预测的中跨切片为 `stage2/step_ahead_2/midspan_xy`。不同实验用完全相同的 tag 记录同一指标，选中多个运行即可在同一图里比较。横轴统一为各阶段自己的优化器更新步数，Stage 1 的轮末指标按实际更新步数显示，Stage 2 从自己的第 0 步开始计数，续训继续累加本阶段的步数。
 
 当前 Re=350,000 的对比面板使用 `artifacts/dc-re350k-stage12/tensorboard_combined` 作为日志根目录。运行 `train_re350k_dc_pipeline.py` 或 `run_re350k_stage2_variant.py` 时，传入 `--tensorboard-dir artifacts/dc-re350k-stage12/tensorboard_combined` 即可在这个面板查看新实验。远程使用时转发端口 16007，再打开面板。 [Re=350,000 TensorBoard](http://localhost:16007)
+
+### 按指标名浏览分组面板
+
+```bash
+.venv/bin/python scripts/tensorboard_panels.py
+```
+
+脚本从 `artifacts/dc-re350k-stage12/tensorboard_combined` 读取日志，并随看板自动启动和关闭 TensorBoard 后端。打开[分组面板](http://localhost:16008)。远程使用时只需转发看板端口。若 16008 已占用，可追加 `--port 16009`。用 `--logdir PATH` 读取其他日志目录，或用 `--tensorboard-port PORT` 连接已运行的本机 TensorBoard。
+
+点击「重新加载」可获取最新界面及训练数据。每个阶段下设「训练」和「测试」，验证指标在测试入口内标为「验证」。例如 `stage2/validation/H8/forecast/velocity_rmse_m_s` 位于 `Stage 2 / 测试 / 验证 / H8`。在左侧勾选多个实验可叠加同名指标，诊断图可切换已记录的步数。标量曲线支持拖框或按住 Alt 滚动缩放，悬停时会在图例中标出离鼠标最近的 Run。
 
 ### 用 TensorBoard 查看 Stage 1 训练
 
@@ -242,6 +252,8 @@ Images 页签的 `diagnostics/` 默认在首个验证点、每第 5 次验证及
 对于按原生步号登记的 Re=350,000 MAISI 归档，`scripts/replay_stage1_diagnostics.py` 可逐轮重载阶段性检查点并补生成 PNG 和 TensorBoard 事件。传入 `--run-dir`、新建的 `--output-dir` 路径和 `--device cuda:0`。逐步曲线只使用原日志里实际写出的更新点。
 
 ### 用 TensorBoard 查看联合 Stage 2 预测
+
+Re=350,000 DC-AE 的确定性 Stage 2 在首次更新和每 200 次更新时绘制验证切片。切片和按更新步数记录的分时距 RMSE 使用验证集实际支持的 H2、H8。可用的切片保留中跨 XY 和尾流 YZ。验证曲线在轮末也记录。`stage2/validation_rmse_by_forecast_step` 从 H1 画到实际可评分的最后一步，最多 H8。横轴是 CFD 提前步数，模型和持平基线都使用未来帧的真实 `b`。当前验证段共六帧，其中四帧用于历史输入，只能评分 H1–H2。
 
 `scripts/train_re350k_joint_stage2.py` 在第 1 次及每 200 次优化器更新后，用当时的联合模型预测同一段验证流场。Images 页签的 `stage2/` 按预测步数展示中跨 XY、尾流 YZ 上的 CFD 真值、预测和误差，以及全场速度、全场压力、首层近壁速度的 RMSE 对比。对照沿用起报前最后一帧的空间分布，和模型预测使用相同的未来帧真实 `b`。训练标量和图片使用同一个写入间隔。
 

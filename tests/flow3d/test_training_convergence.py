@@ -140,6 +140,20 @@ def test_budget_exhaustion_with_improving_validation(tmp_path, monkeypatch):
     assert trainer.stop_reason == "NOT_CONVERGED"
 
 
+def test_default_checkpoint_interval_keeps_best_periodic_and_final(tmp_path, monkeypatch):
+    trainer = make_trainer(tmp_path, scheduler="constant")
+    batch = make_batch([1])
+    baseline = trainer.evaluate([batch])
+    monkeypatch.setattr(trainer, "evaluate", lambda loader: baseline)
+
+    trainer.fit([batch], [batch], epochs=21, eval_interval=1)
+
+    snapshots = sorted(tmp_path.glob("*_epoch_*_step_*.pt"))
+    epochs = [int(path.stem.split("_epoch_")[1].split("_step_")[0]) for path in snapshots]
+    assert epochs == [1, 20, 21]
+    assert trainer.checkpoint_manager.verify_checkpoint("best")["epoch"] == 1
+
+
 def test_best_points_to_weights_used_for_ema_validation(tmp_path):
     trainer = make_trainer(tmp_path, ema=True)
     # Training drives the parameter away from the held-out target. The best must

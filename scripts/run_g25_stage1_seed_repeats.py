@@ -14,9 +14,10 @@ from flow3d.data.stage1_sources import PROJECT_SOURCES
 from flow3d.models.clip_text import CLIP_SHA256
 from run_architecture_probe_pipeline import DEV_CASES, TRAIN_CASES, read, write
 from run_matched_architecture import METRICS, history_signature, protocol, verify_equal_training
-from stage1.io.checkpoint import sha256_file, sha256_json
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, sha256_file, sha256_json
 from train_g22_mode_res import register
-from train_matched_stage1 import ARMS, G17_TRAINER_SHA256, TEMPLATE, arm_config, initial_model
+from train_matched_stage1 import (ARMS, G17_TRAINER_SHA256, TEMPLATE, archived_save_interval, arm_config,
+    initial_model)
 from verify_matched_head_budget import expected_fm_schedule, expected_frame_orders, registered_fm_inputs, verify_fm, verify_stage1
 
 REPO = Path(__file__).resolve().parents[1]
@@ -112,7 +113,8 @@ def arm_path(root, seed, arm):
 def check_stage1(directory, arm, seed, design, identity, orders):
     stage = read(directory/'stage1_evidence.json')
     cfg = read(directory/'stage1_protocol.json')
-    expected_cfg = arm_config(arm,24,epochs=60,seed=seed)
+    interval = archived_save_interval(cfg) or DEFAULT_CHECKPOINT_INTERVAL
+    expected_cfg = arm_config(arm,24,epochs=60,seed=seed,save_interval=interval)
     expected_cfg['training'].update(split_sha256=sha256_json(identity),save_dir=cfg['config']['training']['save_dir'])
     check(cfg['config'] == expected_cfg and stage['training_config'] == expected_cfg['training']
           and stage['runtime'] == expected_cfg['runtime'] and stage['loss'] == expected_cfg['loss']

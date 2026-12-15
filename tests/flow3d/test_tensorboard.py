@@ -118,9 +118,26 @@ def test_validation_diagnostics_reuse_forward_and_log_optimizer_steps(tmp_path):
         assert receipt["profile_native_steps"] == [11, 12, 13]
 
 
-def test_stage2_snapshot_writes_forecast_images_from_one_validation_pass(tmp_path):
+@pytest.mark.parametrize("horizon, section_leads, expected_sections", [
+    (2, None, (1, 2)),
+    (2, (2, 8), (2,)),
+    (10, (2, 8), (2, 8)),
+])
+def test_stage2_snapshot_writes_forecast_images_from_one_validation_pass(
+    tmp_path, monkeypatch, horizon, section_leads, expected_sections,
+):
     from flow3d.models.heads import PhysicalReadout3D
-    from flow3d.training.forecast_diagnostics import write_forecast_snapshot
+    from flow3d.training import forecast_diagnostics
+    from flow3d.training.re350k_stage2_ddp import _record_validation
+
+    plotted_leads = []
+    render_leads = forecast_diagnostics._lead_rmse_figure
+
+    def capture_leads(rows, step):
+        plotted_leads.extend(row["lead"] for row in rows)
+        return render_leads(rows, step)
+
+    monkeypatch.setattr(forecast_diagnostics, "_lead_rmse_figure", capture_leads)
 
     class Forecast(torch.nn.Module):
         def __init__(self):
@@ -132,40 +149,53 @@ def test_stage2_snapshot_writes_forecast_images_from_one_validation_pass(tmp_pat
         def forward(self, history, history_b, future_b, geometry, conditions, origin_s, *,
                     amp, generator=None, matching_targets=None):
             self.forward_modes.append(self.training)
-            normalized = torch.full_like(history[:, :2], 0.5)
+            normalized = history.new_full((len(history), future_b.size(1), *history.shape[2:]), 0.5)
             return self.ae.readout(normalized, future_b, geometry[:, :1]), None
 
     model = Forecast()
     geometry = torch.ones(2, 4, 5, 6)
     geometry[0, :, 2, 1] = 0
+    target_steps = list(range(1240, 1240 + horizon))
     batch = {
-        "norm": torch.zeros(1, 6, 4, 4, 5, 6),
-        "b": torch.tensor([0., 0., 0., 0., 1., 1.]).expand(1, 6, 6),
+        "norm": torch.zeros(1, 4 + horizon, 4, 4, 5, 6),
+        "b": torch.tensor([0., 0., 0., 0., 1., 1.]).expand(1, 4 + horizon, 6),
         "origin_s": torch.tensor([0.]),
-        "target_steps": torch.tensor([[1240, 1241]]),
-        "target_si": geometry[0].expand(1, 2, 4, 4, 5, 6),
+        "target_steps": torch.tensor([target_steps]),
+        "target_si": geometry[0].expand(1, horizon, 4, 4, 5, 6),
     }
     step = 200
     run_dir = tmp_path / "events" / "shared"
     with Stage1TensorBoard(run_dir.parent, "joint", run_dir=run_dir, phase="stage1") as tb:
         tb.log_epoch({"epoch": 1, "global_step": 308, "val_loss": 0.25})
     with Stage1TensorBoard(run_dir.parent, "joint", run_dir=run_dir, phase="stage2") as tb:
-        result = write_forecast_snapshot(
+        result = forecast_diagnostics.write_forecast_snapshot(
             tb.writer, step, model, [batch], geometry, {}, 4, (0.1, 0.1, 0.1),
             device=torch.device("cpu"), amp=False, sample_seed=42,
+            section_leads=section_leads, max_rmse_lead=8 if section_leads else None,
         )
-        tb.writer.add_scalar("validation/forecast_loss", result["val_loss"], step)
+        _record_validation(tb.writer, result, step)
 
     assert model.forward_modes == [False]
     assert model.training
-    assert [row["target_native_step"] for row in result["per_lead"]] == [1240, 1241]
+    assert plotted_leads == list(range(1, min(8, horizon) + 1))
+    assert [row["target_native_step"] for row in result["per_lead"]] == target_steps
     assert result["per_lead"][0]["forecast"]["pressure_rmse_pa"] == pytest.approx(0.5)
     assert result["per_lead"][0]["persistence_same_b"]["pressure_rmse_pa"] == pytest.approx(1.0)
     reader = events(tb.log_dir)
     assert [event.step for event in reader.Scalars("stage1/validation/loss")] == [308]
     assert [event.step for event in reader.Scalars("stage2/validation/forecast_loss")] == [step]
+    metric_tags = {tag for tag in reader.Tags()["scalars"] if tag.startswith("stage2/validation/H")}
+    expected_metric_tags = {
+        f"stage2/validation/H{lead}/{method}/{metric}"
+        for lead in (2, 8) if lead <= horizon
+        for method in ("forecast", "persistence_same_b")
+        for metric in ("velocity_rmse_m_s", "pressure_rmse_pa", "first_shell_velocity_rmse_m_s")
+    }
+    assert metric_tags == expected_metric_tags
+    for tag in metric_tags:
+        assert [event.step for event in reader.Scalars(tag)] == [step]
     tags = {
-        *(f"stage2/step_ahead_{lead}/{cut}" for lead in (1, 2) for cut in ("midspan_xy", "wake_yz")),
+        *(f"stage2/step_ahead_{lead}/{cut}" for lead in expected_sections for cut in ("midspan_xy", "wake_yz")),
         "stage2/validation_rmse_by_forecast_step",
     }
     assert set(reader.Tags()["images"]) == tags
