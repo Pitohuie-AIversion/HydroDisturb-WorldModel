@@ -22,11 +22,13 @@ from flow3d.data.schema import load_yaml_or_json_config
 from flow3d.models import Flow3DStage1Autoencoder
 from flow3d.training.re350k_rollout_diagnostics import DEFAULT_ROLLOUT_INTERVAL
 from flow3d.training.re350k_stage2_ddp import (
-    AE_LR_RATIO, HISTORY, LEARNED_B, LR_DYNAMICS, STAGE2_ROLLOUTS, TRUE_B_FEEDBACK, fit_stage2,
-    load_stage2_temporal_windows, load_stage2_windows, resolve_cadence_stride, resolve_stage2_rollout,
+    AE_LR_RATIO, DEFAULT_MAX_NATIVE_HORIZON, DEFAULT_NUM_LEAD_BANDS, HISTORY, LEARNED_B, STAGE2_ROLLOUTS,
+    TRUE_B_FEEDBACK, fit_stage2, load_stage2_temporal_windows, load_stage2_windows, resolve_cadence_stride,
+    resolve_direct_horizon_and_bands, resolve_stage2_learning_rate, resolve_stage2_rollout,
+    stage2_convergence_run_suffix,
 )
 from flow3d.training.tensorboard import DEFAULT_STEP_INTERVAL, allocate_tensorboard_run, tensorboard_run_name
-from stage1.io.checkpoint import sha256_file
+from stage1.io.checkpoint import DEFAULT_CHECKPOINT_INTERVAL, sha256_file
 
 
 SEED = 42
@@ -46,6 +48,7 @@ def stage1_config(reference, manifest, epochs, output, *, global_batch, per_gpu_
     config["runtime"].update(num_gpus=1, strategy="single_gpu", cpu_threads=8, per_gpu_batch_size=per_gpu_batch)
     config["training"].update(
         max_epochs=epochs, save_dir=str(output), batch_size=global_batch, tensorboard=True,
+        save_interval=DEFAULT_CHECKPOINT_INTERVAL,
         tensorboard_step_every=DEFAULT_STEP_INTERVAL, tensorboard_diagnostics_every=1,
     )
     config["grid"].update(
@@ -72,21 +75,28 @@ def run(args, *, device, rank):
             registered[0] = load_inputs(archive)
     dist.broadcast_object_list(registered, src=0, device=device)
     reference, manifest, orders = registered[0]
-    horizon, update_rule, b_mode = resolve_stage2_rollout(args.stage2_rollout, args.b_mode)
+    _, update_rule, b_mode = resolve_stage2_rollout(args.stage2_rollout, args.b_mode)
     oracle_b_feedback = b_mode == "oracle_feedback"
     cadence_stride = resolve_cadence_stride(
         manifest, cadence_stride=args.cadence_stride,
         auto_cadence=args.auto_cadence, target_dt_ctu=args.target_dt_ctu,
     )
+    horizon, lead_bands = resolve_direct_horizon_and_bands(
+        args.stage2_rollout, b_mode, cadence_stride,
+        max_native_horizon=args.max_native_horizon, num_lead_bands=args.num_lead_bands,
+    )
+    predictor_lr, lr_schedule = resolve_stage2_learning_rate(b_mode, args.stage2_predictor_lr, args.lr_schedule)
     stage2_split, stage2_test = None, None
     if cadence_stride != 1 or args.temporal_80_20:
         stage2_train, stage2_val, window_manifest, stage2_split, stage2_test = load_stage2_temporal_windows(
             archive, HISTORY, horizon, update_rule=update_rule, cadence_stride=cadence_stride,
+            lead_bands=lead_bands,
         )
         val_horizon = stage2_test.horizon
     else:
         stage2_train, stage2_val, window_manifest = load_stage2_windows(
             archive, HISTORY, horizon, update_rule=update_rule, cadence_stride=cadence_stride,
+            lead_bands=lead_bands,
         )
         val_horizon = stage2_val.horizon
     if window_manifest != manifest:
@@ -116,12 +126,14 @@ def run(args, *, device, rank):
             reynolds_number=350000, model="DC-AE", stage="Stage 1+2", gpu_count=world_size,
             per_gpu_batch_size=args.per_gpu_batch, predictor=(args.stage2_depth, args.predictor_width, ffn_dim),
         )
-        if update_rule == "direct_lead":
-            name += " - Direct leads H1-H8 and H9-H100"
-        elif args.stage2_rollout != "legacy":
+        if update_rule != "direct_lead" and args.stage2_rollout != "legacy":
             name += f" - Stage 2 H{horizon} - {'Full rate' if update_rule == 'latent_rate' else 'Fixed inertia'}"
-        if args.stage2_predictor_lr != LR_DYNAMICS:
-            name += f" - predictor LR {args.stage2_predictor_lr:g}"
+        name += stage2_convergence_run_suffix(
+            lead_bands, b_mode=b_mode, cadence_stride=cadence_stride, predictor_lr=predictor_lr,
+            lr_schedule=lr_schedule, warmup_steps=args.warmup_steps, min_lr_ratio=args.min_lr_ratio,
+        )
+        if args.temporal_80_20 and cadence_stride == 1:
+            name += " - temporal 80-20"
         tensorboard_run_dir = allocate_tensorboard_run(args.tensorboard_dir or output / "tensorboard", name)
         plan = {
             "schema": "flow3d.re350k.dc.two_stage_pipeline.v1", "smoke": args.smoke,
@@ -147,8 +159,9 @@ def run(args, *, device, rank):
                 "cadence_stride": cadence_stride,
                 "include_reynolds": args.include_reynolds,
                 "ae_initialization": "stage1_raw_final",
-                "ae_optimizer_state": "carry_stage1_adamw", "lr_predictor": args.stage2_predictor_lr,
-                "lr_ae": args.stage2_predictor_lr * AE_LR_RATIO,
+                "ae_optimizer_state": "carry_stage1_adamw", "lr_predictor": predictor_lr,
+                "lr_ae": predictor_lr * AE_LR_RATIO,
+                "lr_schedule": lr_schedule, "warmup_steps": args.warmup_steps, "min_lr_ratio": args.min_lr_ratio,
                 "per_gpu_microbatch_size": args.stage2_microbatch or args.per_gpu_batch,
             },
         }
@@ -175,7 +188,8 @@ def run(args, *, device, rank):
         tensorboard_rollout_every=args.tensorboard_rollout_every,
         tensorboard_run_dir=tensorboard_run_dir,
         max_updates_per_epoch=2 if args.smoke else None,
-        update_rule=update_rule, oracle_b_feedback=oracle_b_feedback, predictor_lr=args.stage2_predictor_lr,
+        update_rule=update_rule, oracle_b_feedback=oracle_b_feedback, predictor_lr=predictor_lr,
+        lr_schedule=lr_schedule, warmup_steps=args.warmup_steps, min_lr_ratio=args.min_lr_ratio,
         microbatch_size=args.stage2_microbatch, stage2_split=stage2_split,
         data_archive=args.data_archive, test_windows=stage2_test,
         b_mode=b_mode, b_loss_weight=args.b_loss_weight,
@@ -197,22 +211,32 @@ def resume_stage2(args, *, device, rank):
         raise ValueError("Stage 2 must resume on the original data split")
     update_rule = previous.get("update_rule", "mode_res")
     cadence_stride = previous.get("cadence_stride", 1)
+    saved_bands = previous.get("sampled_lead_bands")
+    lead_bands = tuple(tuple(band) for band in saved_bands) if saved_bands is not None else None
     stage2_split, stage2_test = None, None
     if "stage2_split" in previous:
         train, val, manifest, stage2_split, stage2_test = load_stage2_temporal_windows(
             archive, previous["history_frames"], previous["horizon"],
             update_rule=update_rule, cadence_stride=cadence_stride,
+            lead_bands=lead_bands,
         )
     else:
         train, val, manifest = load_stage2_windows(
             archive, previous["history_frames"], previous["horizon"],
             update_rule=update_rule, cadence_stride=cadence_stride,
+            lead_bands=lead_bands,
         )
     ae_config = previous["stage1_config"]
     ae = Flow3DStage1Autoencoder.from_config(ae_config).to(device)
     optimizer = torch.optim.AdamW(ae.parameters())
     epoch, step = last["epoch"], last["global_step"]
-    checkpoint = output / "checkpoints" / f"dc_ae_clean_query_joint_ddp_epoch_{epoch:06d}_step_{step:09d}.pt"
+    checkpoint_name = summary.get(
+        "latest_checkpoint", f"dc_ae_clean_query_joint_ddp_epoch_{epoch:06d}_step_{step:09d}.pt",
+    )
+    if (not isinstance(checkpoint_name, str) or Path(checkpoint_name).name != checkpoint_name
+            or not checkpoint_name.endswith(".pt")):
+        raise ValueError("Invalid Stage 2 resume checkpoint name in the training summary")
+    checkpoint = output / "checkpoints" / checkpoint_name
     b_rule = previous["contract"]["b_rule"]
     fit_stage2(
         ae, optimizer, train, val, manifest, output, device=device, rank=rank, world_size=dist.get_world_size(),
@@ -224,6 +248,8 @@ def resume_stage2(args, *, device, rank):
         update_rule=update_rule,
         oracle_b_feedback=b_rule == TRUE_B_FEEDBACK,
         predictor_lr=previous["lr_dynamics"],
+        lr_schedule=previous.get("lr_schedule", "constant"), warmup_steps=previous.get("warmup_steps"),
+        min_lr_ratio=previous.get("min_lr_ratio", 0.1),
         microbatch_size=previous.get("per_gpu_microbatch_size"), stage2_split=stage2_split,
         data_archive=archive, test_windows=stage2_test,
         b_mode=b_rule, b_loss_weight=previous.get("b_loss_weight", 1.0),
@@ -241,12 +267,19 @@ def main():
     parser.add_argument("--per-gpu-batch", type=int, default=1)
     parser.add_argument("--stage2-epochs", type=int, default=STAGE2_EPOCHS)
     parser.add_argument("--stage2-depth", type=int, default=6)
-    parser.add_argument("--stage2-predictor-lr", type=float, default=LR_DYNAMICS,
+    parser.add_argument("--stage2-predictor-lr", type=float, default=None,
                         help="Predictor learning rate; AE uses 0.1 times this rate")
+    parser.add_argument("--lr-schedule", choices=("auto", "constant", "warmup_cosine"), default="auto")
+    parser.add_argument("--warmup-steps", type=int, default=None)
+    parser.add_argument("--min-lr-ratio", type=float, default=0.1)
+    parser.add_argument("--max-native-horizon", type=int,
+                        help=f"Native-frame horizon for stratified direct leads (default: {DEFAULT_MAX_NATIVE_HORIZON})")
+    parser.add_argument("--num-lead-bands", type=int,
+                        help=f"Targets per stratified direct-lead window (default: {DEFAULT_NUM_LEAD_BANDS})")
     parser.add_argument("--stage2-microbatch", type=int,
                         help="Stage 2 windows per GPU forward/backward before accumulating to the full batch")
     parser.add_argument("--stage2-rollout", choices=STAGE2_ROLLOUTS, default="legacy",
-                        help="Stage 2 forecasting strategy; direct-lead samples one short and one long target")
+                        help="Stage 2 forecasting strategy")
     parser.add_argument("--b-mode", choices=("oracle", "learned"), default="oracle",
                         help="Background statistics readout/supervision mode")
     parser.add_argument("--b-loss-weight", type=float, default=1.0)
@@ -272,8 +305,18 @@ def main():
         parser.error("--b-loss-weight must be positive and finite")
     if not math.isfinite(args.target_dt_ctu) or args.target_dt_ctu <= 0:
         parser.error("--target-dt-ctu must be positive and finite")
-    if not math.isfinite(args.stage2_predictor_lr) or args.stage2_predictor_lr <= 0:
+    if args.stage2_predictor_lr is not None and (
+        not math.isfinite(args.stage2_predictor_lr) or args.stage2_predictor_lr <= 0
+    ):
         parser.error("--stage2-predictor-lr must be positive and finite")
+    if args.warmup_steps is not None and args.warmup_steps < 0:
+        parser.error("--warmup-steps must be nonnegative")
+    if not 0 <= args.min_lr_ratio <= 1:
+        parser.error("--min-lr-ratio must be between zero and one")
+    if args.max_native_horizon is not None and args.max_native_horizon < 1:
+        parser.error("--max-native-horizon must be positive")
+    if args.num_lead_bands is not None and args.num_lead_bands < 1:
+        parser.error("--num-lead-bands must be positive")
     if args.stage2_microbatch is not None and not 1 <= args.stage2_microbatch <= args.per_gpu_batch:
         parser.error("--stage2-microbatch must be between one and --per-gpu-batch")
     if args.tensorboard_rollout_every < 0:

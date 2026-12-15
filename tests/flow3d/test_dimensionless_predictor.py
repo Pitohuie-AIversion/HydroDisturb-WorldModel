@@ -8,6 +8,7 @@ torch = pytest.importorskip("torch")
 from flow3d.models.dimensionless_predictor import (
     DimensionlessConditionedForecaster,
     DimensionlessPredictor,
+    FourierDimensionlessTimeEmbedding,
     background_huber_loss,
     target_background_coordinates,
 )
@@ -54,6 +55,7 @@ def test_background_feature_shape_and_exact_initial_persistence(history, length)
 def test_history_clock_uses_relative_dimensionless_times_without_discrete_positions(history):
     z, _, dt, _ = history
     model = DimensionlessPredictor(channels=2, width=8)
+    assert isinstance(model.time_mlp, FourierDimensionlessTimeEmbedding)
     with patch.object(model.time_mlp, "forward", wraps=model.time_mlp.forward) as time_mlp:
         with patch.object(model.spatiotemporal_blocks[0], "forward", wraps=model.spatiotemporal_blocks[0].forward) as block:
             clean = model.encode_history(z, dt)
@@ -62,6 +64,30 @@ def test_history_clock_uses_relative_dimensionless_times_without_discrete_positi
     torch.testing.assert_close(times, dt[:, None, None] * torch.tensor([-3, -2, -1, 0])[None, :, None])
     assert block.call_args.kwargs == {"time_positions": None}
     assert not torch.equal(model.encode_history(z, dt * 2), clean)
+
+
+@pytest.mark.parametrize("times", [
+    [10.0, 10.25, 10.5, 19.75, 20.0],
+    [[-0.75, -0.5, -0.25, 0.0], [-0.6, -0.4, -0.2, 0.0]],
+])
+def test_fourier_time_features_use_linear_time_at_all_frequencies(times):
+    embedding = FourierDimensionlessTimeEmbedding(width=8)
+    t = torch.tensor(times, dtype=torch.float64)[..., None]
+    with patch.object(embedding.proj, "forward", wraps=embedding.proj.forward) as project:
+        result = embedding(t)
+
+    features = project.call_args.args[0]
+    assert features.shape == (*t.shape[:-1], 34)
+    assert features.dtype == torch.float32
+    assert result.shape == (*t.shape[:-1], 8)
+    periods = 40.0 * (0.5 / 40.0) ** torch.linspace(0, 1, 16, dtype=torch.float64)
+    angles = math.tau * t / periods
+    torch.testing.assert_close(features[..., :1], t.float())
+    torch.testing.assert_close(features[..., 1:2], (t.sign() * t.abs().log1p()).float())
+    torch.testing.assert_close(features[..., 2:18], angles.sin().float(), atol=4e-5, rtol=1e-5)
+    torch.testing.assert_close(features[..., 18:], angles.cos().float(), atol=4e-5, rtol=1e-5)
+    if t.ndim == 2:
+        torch.testing.assert_close(features[:, -1], torch.tensor([1.0, -1.0, 1.0, -1.0, 1.0]))
 
 
 def test_condition_slots_and_background_history_use_the_requested_dimensionless_inputs(history):
@@ -84,7 +110,10 @@ def test_condition_slots_and_background_history_use_the_requested_dimensionless_
     last_z = z[:, -1].flatten(1)
     torch.testing.assert_close(h_b, relative.repeat(1, 3))
     torch.testing.assert_close(h_phys, torch.stack((log_tau, u_gap, turb_ratio), dim=-1))
-    torch.testing.assert_close(inputs[0], torch.stack((dt, log_tau, lead / dt), dim=-1))
+    phase = (math.tau / 5.0) * lead
+    expected_cadence = torch.stack((dt, log_tau, lead / dt, phase.sin(), phase.cos(),
+                                    (2 * phase).sin(), (2 * phase).cos()), dim=-1)
+    torch.testing.assert_close(inputs[0], expected_cadence)
     expected_regime = torch.cat((h_phys[:, 1:], -relative, last_z.mean(dim=-1, keepdim=True),
                                  last_z.square().mean(dim=-1, keepdim=True).sqrt()), dim=-1)
     torch.testing.assert_close(inputs[1], expected_regime)
@@ -183,6 +212,37 @@ def test_huber_checks_shapes_and_finiteness():
             background_huber_loss(invalid, pred)
 
 
+@pytest.mark.parametrize("head", ["latent", "background"])
+def test_lead_modulation_gains_gradients_after_the_first_head_update(history, head):
+    z, b, dt, u0 = history
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(31)
+        model = DimensionlessPredictor(channels=2, width=8)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    lead = torch.tensor([10.25, 19.75])
+    parameters = tuple(model.lead_modulation.parameters())
+    assert all(torch.count_nonzero(parameter) == 0 for parameter in parameters)
+
+    def backward():
+        next_z, _, coords = model(z, b, dt, u0, lead_dt_ctu=lead)
+        loss = (next_z - (z[:, -1] + 0.1)).square().mean() if head == "latent" else (coords - 0.1).square().mean()
+        loss.backward()
+
+    backward()
+    assert all(torch.count_nonzero(parameter.grad) == 0 for parameter in parameters)
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    backward()
+
+    for parameter in parameters:
+        assert torch.isfinite(parameter.grad).all()
+        assert all(torch.count_nonzero(chunk) > 0 for chunk in parameter.grad.chunk(6))
+    for module in (model.cross_out, model.query, model.latent_in, model.query_mlp):
+        for parameter in module.parameters():
+            assert torch.isfinite(parameter.grad).all()
+            assert torch.count_nonzero(parameter.grad) > 0
+
+
 def _conditions(dt, u0):
     return [{"dt_ctu": step.item(), "u0_m_s": speed.item()} for step, speed in zip(dt, u0, strict=True)]
 
@@ -229,7 +289,8 @@ def test_direct_lead_reuses_history_encoding_and_kv_and_predicts_background(hist
                 torch.testing.assert_close(actual[:, column:column + 1], expected)
     assert forecast.shape == (2, 3, 2, 1, 1, 2)
     assert stats.shape == coords.shape == (2, 3, 6)
-    torch.testing.assert_close(forecast, z[:, -1:] + 0.5 * (leads * dt[:, None]).log1p()[..., None, None, None, None])
+    expected_gate = (leads * dt[:, None]).tanh()[..., None, None, None, None]
+    torch.testing.assert_close(forecast, z[:, -1:] + 0.5 * expected_gate)
     assert not torch.equal(stats, b[:, -1:].expand_as(stats))
     assert not torch.equal(stats[:, 0], stats[:, 1])
     torch.testing.assert_close(coords, target_background_coordinates(b[:, -1:], stats, dynamics.scale_floors))
@@ -256,9 +317,22 @@ def test_default_direct_leads_advance_from_observed_history_without_inertia_or_r
             )
     encode.assert_called_once()
     leads = torch.tensor([[1, 2, 3], [1, 2, 3]])
-    expected = z[:, -1:] + 0.25 * (leads * dt[:, None]).log1p()[..., None, None, None, None]
+    expected = z[:, -1:] + 0.25 * (leads * dt[:, None]).tanh()[..., None, None, None, None]
     torch.testing.assert_close(forecast, expected)
     assert stats is coords is None
+
+
+def test_latent_residual_is_linear_near_zero_and_saturates_at_long_leads(history):
+    z, b, dt, u0 = history
+    model = DimensionlessPredictor(channels=2, width=8)
+    assert isinstance(model.lead_mlp, FourierDimensionlessTimeEmbedding)
+    lead = torch.tensor([1e-4, 20.0])
+    with torch.no_grad(), patch.object(model.lead_mlp, "forward", wraps=model.lead_mlp.forward) as embed_lead:
+        model.latent_rate[-1].bias.fill_(0.5)
+        next_z, _, _ = model(z, b, dt, u0, lead_dt_ctu=lead[:, None], predict_background=False)
+    torch.testing.assert_close(embed_lead.call_args.args[0], lead[:, None])
+    torch.testing.assert_close(next_z[0], z[0, -1] + 0.5 * lead[0])
+    torch.testing.assert_close(next_z[1], z[1, -1] + 0.5, rtol=0, atol=0)
 
 
 def test_patch_rate_reconstructs_channel_and_voxel_offsets():
@@ -270,7 +344,7 @@ def test_patch_rate_reconstructs_channel_and_voxel_offsets():
         model.latent_rate[-1].bias.copy_(torch.arange(16.0))
         result, _, _ = model(z, torch.ones(1, 1, 6), dt, torch.ones(1), predict_background=False)
     expected = torch.arange(16.0).reshape(1, 2, 2, 2, 2).repeat(1, 1, 1, 2, 3)
-    torch.testing.assert_close(result, expected * dt.log1p())
+    torch.testing.assert_close(result, expected * dt.tanh())
     with pytest.raises(ValueError, match="divisible by patch size"):
         model.encode_history(z[..., :-1], dt)
 

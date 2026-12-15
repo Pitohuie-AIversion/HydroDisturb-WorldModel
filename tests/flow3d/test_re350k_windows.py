@@ -8,6 +8,22 @@ torch = pytest.importorskip("torch")
 from flow3d.data import re350k_windows as windows
 
 
+def test_stratified_lead_bands_cover_the_horizon():
+    assert windows.build_stratified_lead_bands(60, 4) == ((1, 5), (6, 18), (19, 38), (39, 60))
+    for horizon, count in ((1, 1), (4, 4), (7, 6), (73, 3), (180, 4)):
+        bands = windows.build_stratified_lead_bands(horizon, count)
+        assert len(bands) == count and all(lo <= hi for lo, hi in bands)
+        assert [lead for lo, hi in bands for lead in range(lo, hi + 1)] == list(range(1, horizon + 1))
+    early, *_, late = windows.build_stratified_lead_bands(180)
+    assert early[1] - early[0] < late[1] - late[0]
+
+
+@pytest.mark.parametrize("horizon, count", [(3, 4), (4, 0), (60.0, 4), (60, True)])
+def test_stratified_lead_bands_require_valid_integer_sizes(horizon, count):
+    with pytest.raises(ValueError, match="max_horizon >= num_bands >= 1"):
+        windows.build_stratified_lead_bands(horizon, count)
+
+
 def test_h8_training_windows_leave_registered_validation_at_h2(tmp_path, monkeypatch):
     grid = (1, 1, 2)
     monkeypatch.setattr(windows, "_GRID", grid)
@@ -128,6 +144,44 @@ def _windows_for_steps(steps, *, history=4, horizon=2, **kwargs):
     )
 
 
+def test_random_paired_band_preserves_band_mass_and_native_stride():
+    bands = windows.build_stratified_lead_bands(60)
+    options = dict(horizon=60, lead_bands=bands, cadence_stride=3)
+    plain = _windows_for_steps(range(1, 500), **options)
+    paired = _windows_for_steps(range(1, 500), **options, random_paired_band=True)
+
+    def sampled(epoch):
+        plain.set_epoch(epoch, seed=95)
+        paired.set_epoch(epoch, seed=95)
+        selections, edges = [], []
+        for index, window in enumerate(paired):
+            leads = window["lead_steps"]
+            pair = window["lead_pair_indices"]
+            weights = window["lead_weights"]
+            assert leads.shape == (5,) and leads.dtype == pair.dtype == torch.int64
+            assert weights.dtype == torch.float32 and weights.sum() == 1
+            assert torch.equal(leads[:4], plain[index]["lead_steps"])
+            assert ((1 <= leads) & (leads <= 60)).all()
+            left, right = pair.tolist()
+            assert leads[right] - leads[left] == 1
+            assert window["target_steps"][right] - window["target_steps"][left] == 3
+            band = min(left, right)
+            expected = torch.full((4,), .25)
+            expected[band] = .125
+            torch.testing.assert_close(weights, torch.cat((expected, torch.tensor([.125]))))
+            if leads[band] == 60:
+                assert pair.tolist() == [4, band] and leads[pair].tolist() == [59, 60]
+                edges.append(index)
+            selections.append((band, leads.tolist()))
+        assert {band for band, _ in selections} == set(range(4)) and edges
+        return selections
+
+    assert sampled(0) != sampled(1)
+    assert sampled(0) == sampled(0)
+    with pytest.raises(ValueError, match="horizon"):
+        _windows_for_steps(range(1, 10), horizon=1, lead_bands=((1, 1),), random_paired_band=True)
+
+
 def test_stride_three_rollouts_slide_by_one_native_frame():
     rollouts = _windows_for_steps(range(101, 121), cadence_stride=3)
 
@@ -228,6 +282,30 @@ def temporal_archive(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(windows, "_load_temporal_tail", lambda *_: (tail_norm, tail_b, times))
     return tmp_path
+
+
+def test_temporal_windows_record_and_sample_explicit_stratified_bands(temporal_archive):
+    bands = [[1, 5], [6, 18], [19, 38], [39, 60]]
+    train, test, _, metadata = windows.load_re350k_temporal_windows(
+        temporal_archive, prediction_horizon=60, cadence_stride=3, lead_bands=bands,
+    )
+
+    assert metadata["train_lead_bands"] == bands
+    assert train.lead_bands == tuple(tuple(band) for band in bands)
+    assert test.lead_bands is None
+    item = train[-1]
+    leads = item["lead_steps"].tolist()
+    assert len(leads) == 4
+    assert all(lo <= lead <= hi for (lo, hi), lead in zip(bands, leads, strict=True))
+    assert item["target_steps"].tolist() == [820 + 3 * lead for lead in leads]
+
+
+@pytest.mark.parametrize("bands", [
+    (), (1, 5), ((1,),), ((1, 5), (7, 12)), ((1, 5), (5, 12)), ((1, 13),), ((0, 5),), ((1, 5.0),),
+])
+def test_temporal_windows_reject_invalid_explicit_lead_bands(temporal_archive, bands):
+    with pytest.raises(ValueError, match="contiguous integer ranges"):
+        windows.load_re350k_temporal_windows(temporal_archive, prediction_horizon=12, lead_bands=bands)
 
 
 @pytest.mark.parametrize("stride, train_count, test_count", [(1, 897, 240), (3, 691, 218)])

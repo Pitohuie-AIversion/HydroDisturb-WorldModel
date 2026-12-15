@@ -33,7 +33,8 @@ def target_background_coordinates(last_b: Tensor, target_b: Tensor, scale_floors
         return torch.cat((y_mu, y_sigma), dim=-1)
 
 
-def background_huber_loss(pred_coords: Tensor, target_coords: Tensor, *, beta: float = 0.02) -> Tensor:
+def background_huber_loss(pred_coords: Tensor, target_coords: Tensor, *, beta: float = 0.02,
+                          lead_weights: Tensor | None = None) -> Tensor:
     """Supervise the six dimensionless background update coordinates."""
     if pred_coords.shape != target_coords.shape:
         raise ValueError("predicted and target background coordinate shapes must match")
@@ -41,7 +42,12 @@ def background_huber_loss(pred_coords: Tensor, target_coords: Tensor, *, beta: f
         pred, target = pred_coords.float(), target_coords.float()
         if not (torch.isfinite(pred).all() & torch.isfinite(target).all()):
             raise ValueError("background coordinates must be finite")
-        return F.smooth_l1_loss(pred, target, beta=beta)
+        if lead_weights is None:
+            return F.smooth_l1_loss(pred, target, beta=beta)
+        if pred.ndim != 3 or lead_weights.shape != pred.shape[:2]:
+            raise ValueError("Expected lead_weights [B,K] for background coordinates [B,K,C]")
+        per_lead = F.smooth_l1_loss(pred, target, beta=beta, reduction="none").mean(dim=-1)
+        return (per_lead * lead_weights.to(per_lead)).sum(dim=1).mean()
 
 
 def _batch_scalar(values: Tensor, batch: int, name: str, *, signed: bool = False) -> Tensor:
@@ -51,6 +57,29 @@ def _batch_scalar(values: Tensor, batch: int, name: str, *, signed: bool = False
         requirement = "nonzero" if signed else "positive"
         raise ValueError(f"expected finite {requirement} {name}[B]")
     return values
+
+
+class FourierDimensionlessTimeEmbedding(nn.Module):
+    """Project continuous time in CTU with signed log and multi-frequency features."""
+
+    def __init__(
+        self, width: int, num_frequencies: int = 16, min_period_ctu: float = 0.5, max_period_ctu: float = 40.0,
+    ):
+        super().__init__()
+        self.num_frequencies = num_frequencies
+        self.log_omega_min = math.log10(math.tau / max_period_ctu)
+        self.log_omega_max = math.log10(math.tau / min_period_ctu)
+        self.proj = nn.Sequential(nn.Linear(2 + 2 * num_frequencies, width), nn.SiLU(), nn.Linear(width, width))
+
+    def forward(self, t_ctu: Tensor) -> Tensor:
+        t = t_ctu.float()
+        omegas = torch.logspace(
+            self.log_omega_min, self.log_omega_max, self.num_frequencies, device=t.device, dtype=torch.float32,
+        )
+        angles = t * omegas
+        signed_log = t.sign() * t.abs().log1p()
+        raw_features = torch.cat((t, signed_log, angles.sin(), angles.cos()), dim=-1)
+        return self.proj(raw_features.to(self.proj[0].weight.dtype))
 
 
 class DimensionlessPredictor(nn.Module):
@@ -91,13 +120,13 @@ class DimensionlessPredictor(nn.Module):
         self.latent_in = (nn.Linear(channels, width) if patch_size == 1 else
                           nn.Conv3d(channels, width, kernel_size=patch_size, stride=patch_size))
         self.spatial_pos = SinusoidalPosEmb3D(width)
-        self.time_mlp = nn.Sequential(nn.Linear(1, width), nn.SiLU(), nn.Linear(width, width))
+        self.time_mlp = FourierDimensionlessTimeEmbedding(width)
         self.spatiotemporal_blocks = nn.ModuleList(
             SpatiotemporalTransformerBlock(width, num_heads, ffn_dim=self.ffn_dim)
             for _ in range(spatiotemporal_depth)
         )
 
-        slot_dims = [3, 10]
+        slot_dims = [7, 10]
         if use_reynolds:
             slot_dims.append(1)
         if use_actions:
@@ -106,16 +135,18 @@ class DimensionlessPredictor(nn.Module):
         self.slot_embedding = nn.Parameter(torch.empty(len(slot_dims), width))
         nn.init.normal_(self.slot_embedding, std=0.02)
 
-        self.lead_mlp = nn.Sequential(nn.Linear(1, width), nn.SiLU(), nn.Linear(width, width))
-        self.query = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, width))
+        self.lead_mlp = FourierDimensionlessTimeEmbedding(width)
+        self.lead_modulation = nn.Sequential(nn.SiLU(), nn.Linear(width, 6 * width))
+        self.query_norm = nn.LayerNorm(width)
+        self.query = nn.Linear(width, width)
         self.memory_kv = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width))
         self.cross_out = nn.Linear(width, width)
-        self.query_mlp = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, self.ffn_dim),
-                                       nn.GELU(), nn.Linear(self.ffn_dim, width))
+        self.query_mlp_norm = nn.LayerNorm(width)
+        self.query_mlp = nn.Sequential(nn.Linear(width, self.ffn_dim), nn.GELU(), nn.Linear(self.ffn_dim, width))
         self.latent_rate = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, channels * patch_size**3))
         background_dim = width + 6 * (history_length - 1) + 3
         self.background_mlp = nn.Sequential(nn.Linear(background_dim, width), nn.GELU(), nn.Linear(width, 6))
-        for head in (self.latent_rate, self.background_mlp):
+        for head in (self.latent_rate, self.background_mlp, self.lead_modulation):
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
 
@@ -140,7 +171,7 @@ class DimensionlessPredictor(nn.Module):
         positions = self.spatial_pos(*grid, tokens.device, tokens.dtype)
         dt = _batch_scalar(dt_ctu, batch, "dt_ctu")
         offsets = (torch.arange(length, device=tokens.device) - (length - 1)) * dt[:, None]
-        time = self.time_mlp(offsets[..., None].to(self.time_mlp[0].weight.dtype))
+        time = self.time_mlp(offsets[..., None])
         tokens = tokens + positions + time[:, :, None].to(tokens.dtype)
         for block in self.spatiotemporal_blocks:
             tokens = block(tokens, time_positions=None)
@@ -166,15 +197,19 @@ class DimensionlessPredictor(nn.Module):
         rel_history = target_background_coordinates(last_b[:, None], b_pad[:, :-1], floors)
         last_scales, _ = _background_scales(last_b, floors)
 
-        log_tau = torch.log1p(lead_dt)[:, None]
+        log_tau = torch.log1p(lead_dt)
         u_gap = torch.asinh((u0_abs - last_b[:, 0]) / u0_abs)[:, None]
         turb_ratio = (last_scales[:, :1] / u0_abs[:, None]).log()
-        h_phys = torch.cat((log_tau, u_gap, turb_ratio), dim=-1)
+        h_phys = torch.cat((log_tau[:, None], u_gap, turb_ratio), dim=-1)
         z_last = history_z[:, -1].flatten(1)
         z_mean = z_last.mean(dim=1, dtype=torch.float32)[:, None]
         z_rms = torch.linalg.vector_norm(z_last, dim=1, keepdim=True, dtype=torch.float32) / math.sqrt(z_last.shape[1])
         slope = -rel_history[:, 0] / max(1, length - 1)
-        slots = [torch.cat((dt[:, None], log_tau, (lead_dt / dt)[:, None]), dim=-1),
+        phase = (math.tau / 5.0) * lead_dt
+        second_harmonic = 2.0 * phase
+        cadence = torch.stack((dt, log_tau, lead_dt / dt, phase.sin(), phase.cos(),
+                               second_harmonic.sin(), second_harmonic.cos()), dim=-1)
+        slots = [cadence,
                  torch.cat((u_gap, turb_ratio, slope, z_mean, z_rms), dim=-1)]
         if self.use_reynolds:
             if reynolds_number is None:
@@ -195,20 +230,24 @@ class DimensionlessPredictor(nn.Module):
         return tokens.unflatten(-1, (self.num_heads, self.width // self.num_heads)).transpose(1, 2)
 
     def fuse_query(
-        self, clean: Tensor, condition_tokens: Tensor, log_tau: Tensor, *, history_kv: Tensor | None = None,
+        self, clean: Tensor, condition_tokens: Tensor, lead_dt_ctu: Tensor, *, history_kv: Tensor | None = None,
     ) -> Tensor:
         """Read all history and condition tokens from a lead-conditioned spatial query."""
-        lead_emb = self.lead_mlp(log_tau.to(clean.dtype))
+        lead_emb = self.lead_mlp(lead_dt_ctu)
+        shift_q, scale_q, gate_q, shift_m, scale_m, gate_m = self.lead_modulation(lead_emb).chunk(6, dim=-1)
         seed = clean[:, -1] + lead_emb[:, None, :]
+        q_in = self.query_norm(seed) * (1.0 + scale_q[:, None, :]) + shift_q[:, None, :]
         if history_kv is None:
             history_kv = self.memory_kv(clean.flatten(1, 2))
         condition_kv = self.memory_kv(condition_tokens.to(clean.dtype))
         key, value = torch.cat((history_kv, condition_kv), dim=1).chunk(2, dim=-1)
         attention = F.scaled_dot_product_attention(
-            self._heads(self.query(seed)), self._heads(key), self._heads(value), is_causal=False,
+            self._heads(self.query(q_in)), self._heads(key), self._heads(value), is_causal=False,
         )
-        fused_query = seed + self.cross_out(attention.transpose(1, 2).reshape_as(seed))
-        return fused_query + self.query_mlp(fused_query)
+        attn_out = attention.transpose(1, 2).reshape_as(seed)
+        fused = seed + (1.0 + gate_q[:, None, :]) * self.cross_out(attn_out)
+        m_in = self.query_mlp_norm(fused) * (1.0 + scale_m[:, None, :]) + shift_m[:, None, :]
+        return fused + (1.0 + gate_m[:, None, :]) * self.query_mlp(m_in)
 
     def predict_latent_rate(self, fused_query: Tensor, reference: Tensor) -> Tensor:
         """Reassemble the predicted patch rates on the native grid in FP32."""
@@ -250,14 +289,15 @@ class DimensionlessPredictor(nn.Module):
             history_z, history_b, dt_ctu, lead_dt_ctu, u0_m_s,
             reynolds_number=reynolds_number, action_features=action_features,
         )
-        log_tau = h_phys[:, :1]
-        query = self.fuse_query(clean, tokens, log_tau, history_kv=history_kv)
+        lead_dt = lead_dt_ctu.float().reshape(-1)
+        query = self.fuse_query(clean, tokens, lead_dt[:, None], history_kv=history_kv)
         last_z = history_z[:, -1].float()
         rate = self.predict_latent_rate(query, last_z)
-        next_z = last_z + log_tau.view(-1, 1, 1, 1, 1) * rate
+        latent_gate = torch.tanh(lead_dt.view(-1, 1, 1, 1, 1))
+        next_z = last_z + latent_gate * rate
         if not predict_background:
             return next_z, None, None
-        next_b, coords = self.predict_background(query, h_b, h_phys, history_b[:, -1], log_tau)
+        next_b, coords = self.predict_background(query, h_b, h_phys, history_b[:, -1], h_phys[:, :1])
         return next_z, next_b, coords
 
 

@@ -27,7 +27,8 @@ def make_forecaster(update_rule, *, use_reynolds, use_actions=False, **predictor
         if predictor_options:
             model.dynamics = DimensionlessPredictor(**architecture, **predictor_options)
         with torch.no_grad():
-            # Exercise both learned outputs instead of the zero-initialized heads.
+            model.dynamics.lead_modulation[-1].weight.normal_(std=0.1)
+            model.dynamics.lead_modulation[-1].bias.normal_(std=0.1)
             model.dynamics.latent_rate[-1].weight.normal_(std=0.1)
             model.dynamics.background_mlp[-1].weight.normal_(std=0.1)
     return model.eval(), {**architecture, "update_rule": update_rule, **predictor_options}
@@ -41,16 +42,17 @@ def observed_history(length):
 
 
 @pytest.mark.parametrize("use_reynolds", [False, True])
-def test_dimensionless_checkpoint_roundtrip(tmp_path, use_reynolds):
+def test_dimensionless_checkpoint_roundtrip_with_meta_loading_and_long_leads(tmp_path, use_reynolds):
     model, hyperparameters = make_forecaster(
         "direct_lead", use_reynolds=use_reynolds, use_actions=True, action_dim=7,
         scale_floor_uvw=0.25, scale_floor_p=0.125, c_mu=1.75, c_sigma=0.75,
     )
     z, b = observed_history(model.history_length)
-    conditions = {"dt_ctu": 0.27, "u0_m_s": 1.4}
+    conditions = {"dt_ctu": 0.25, "u0_m_s": 1.4}
     if use_reynolds:
         conditions["reynolds_number"] = 350_000
     args = (z[None], b[None], [conditions], None, 3)
+    forecast_options = {"lead_steps": torch.tensor([[1, 40, 80]]), "return_background_coords": True}
     metadata = {"cache_manifest_sha256": "fixture", "history_length": model.history_length}
 
     path = tmp_path / "dimensionless.pt"
@@ -61,14 +63,15 @@ def test_dimensionless_checkpoint_roundtrip(tmp_path, use_reynolds):
     restored, restored_metadata = load_forecaster(path, device="cpu")
     assert isinstance(restored, DimensionlessConditionedForecaster)
     assert all(not module.training for module in restored.modules())
-    assert all(value.device.type == "cpu" for value in restored.state_dict().values())
+    assert all(parameter.device.type == "cpu" for parameter in restored.parameters())
+    assert all(buffer.device.type == "cpu" for buffer in restored.buffers())
     assert restored_metadata == metadata
 
     with torch.inference_mode():
-        expected_z, expected_b = model(*args)
-        pred_z, pred_b = restored(*args)
-    assert torch.equal(pred_z, expected_z)
-    assert torch.equal(pred_b, expected_b)
+        expected = model(*args, **forecast_options)
+        actual = restored(*args, **forecast_options)
+    for observed, wanted in zip(actual, expected, strict=True):
+        assert torch.equal(observed, wanted)
 
 
 @pytest.mark.parametrize(("reynolds", "stride", "speed"), [(350_000, 3, 1.4), (1_000_000, 2, 4.0)])

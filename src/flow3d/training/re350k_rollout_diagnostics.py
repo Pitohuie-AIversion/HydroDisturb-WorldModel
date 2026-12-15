@@ -13,9 +13,9 @@ from .joint_forecast import forecast_losses, score_physical_forecast
 
 DEFAULT_ROLLOUT_INTERVAL = 500
 ISSUE = 99
-HORIZON = 100
+HORIZON = 60
 WAVE_HORIZON = 60
-SCORE_LEADS = (20, 100)
+SCORE_LEADS = (20, 40, 60)
 STATION_THRESHOLD = .20
 
 
@@ -31,7 +31,7 @@ class Re350kRolloutDiagnostics:
         source_steps = manifest.get("source_step_count")
         if source_steps is not None:
             window_limit = min(window_limit, (int(source_steps) - issue) // self.stride)
-        self.horizon = min(horizon, window_limit)
+        self.horizon = min(HORIZON, horizon, window_limit)
         if self.horizon < 1:
             raise ValueError("Rollout diagnostics require at least one available forecast step")
         self.wave_horizon = min(self.horizon, WAVE_HORIZON)
@@ -161,9 +161,9 @@ class Re350kRolloutDiagnostics:
 
         fig = Figure(figsize=(9, 3.8), dpi=100, layout="constrained")
         ax = fig.subplots()
-        steps = np.arange(1, self.wave_horizon + 1)
-        ax.plot(steps, self.truth_wave, color="#193c48", label="CFD")
-        ax.plot(steps, forecast, color="#007f81", marker="o", markersize=2.6, label="Forecast")
+        native_steps = np.arange(1, self.wave_horizon + 1) * self.stride
+        ax.plot(native_steps, self.truth_wave, color="#193c48", label="CFD")
+        ax.plot(native_steps, forecast, color="#007f81", marker="o", markersize=2.6, label="Forecast")
         for threshold in (-STATION_THRESHOLD, STATION_THRESHOLD):
             ax.axhline(threshold, color="#aa4e72", linestyle="--", linewidth=.9)
         for values, color in ((self.truth_wave, "#193c48"), (forecast, "#007f81")):
@@ -173,14 +173,16 @@ class Re350kRolloutDiagnostics:
             sustained = (windows >= STATION_THRESHOLD).all(1) | (windows <= -STATION_THRESHOLD).all(1)
             if sustained.any():
                 index = int(sustained.argmax())
-                lead = index + 1
-                ax.annotate(f"H{lead}", (lead, values[index]), xytext=(3, 9), textcoords="offset points", color=color)
+                native_lead = native_steps[index]
+                ax.annotate(f"H{native_lead}", (native_lead, values[index]),
+                            xytext=(3, 9), textcoords="offset points", color=color)
         split = "" if self.split == "train" else "Test · "
         ax.set(title=f"Re 350,000 · {split}CFD frame {self.issue} · Update {step:,} · {mode}",
                xlabel="Native CFD steps ahead", ylabel="Cross-stream velocity departure / U",
-               xlim=(.8 if self.wave_horizon == 1 else 1, max(self.wave_horizon, 1.2)))
+               xlim=((.8 if self.wave_horizon == 1 else 1) * self.stride,
+                     max(self.wave_horizon, 1.2) * self.stride))
         if self.wave_horizon < 10:
-            ax.set_xticks(steps)
+            ax.set_xticks(native_steps)
         ax.grid(axis="y", alpha=.22)
         ax.legend(frameon=False)
         return fig

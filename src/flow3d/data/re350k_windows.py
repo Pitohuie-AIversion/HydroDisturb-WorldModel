@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,23 @@ _SPLITS = {
     "purge_before_test": list(range(1242, 1246)),
     "test_held_out": list(range(1246, 1252)),
 }
+
+
+def build_stratified_lead_bands(max_horizon: int, num_bands: int = 4) -> tuple[tuple[int, int], ...]:
+    """Partition the forecast horizon into narrow early and wider late lead bands."""
+    if type(max_horizon) is not int or type(num_bands) is not int or not max_horizon >= num_bands >= 1:
+        raise ValueError("Lead bands require integers with max_horizon >= num_bands >= 1")
+    if (max_horizon, num_bands) == (60, 4):
+        return ((1, 5), (6, 18), (19, 38), (39, 60))
+
+    bands = []
+    end = 0
+    for index in range(1, num_bands + 1):
+        start = end + 1
+        boundary = round(Fraction(max_horizon * index**2, num_bands**2))
+        end = min(max(boundary, start), max_horizon - (num_bands - index))
+        bands.append((start, end))
+    return tuple(bands)
 
 
 def _validate_cadence_stride(cadence_stride: int) -> None:
@@ -71,8 +89,13 @@ class Re350kWindows(Dataset):
         *,
         lead_bands: tuple[tuple[int, int], ...] | None = None,
         cadence_stride: int = 1,
+        random_paired_band: bool = False,
     ) -> None:
         _validate_cadence_stride(cadence_stride)
+        if random_paired_band and (
+            horizon < 2 or not lead_bands or any(not 1 <= lo <= hi <= horizon for lo, hi in lead_bands)
+        ):
+            raise ValueError("Random paired bands require lead bands within a horizon of at least two")
         self.cadence_stride = cadence_stride
         self._history_span = (history - 1) * cadence_stride
         self._window_span = self._history_span + horizon * cadence_stride + 1
@@ -87,6 +110,7 @@ class Re350kWindows(Dataset):
         self.horizon = horizon
         self._physical = physical
         self.lead_bands = lead_bands
+        self.random_paired_band = random_paired_band
         self.set_epoch(0)
 
     def __len__(self) -> int:
@@ -107,6 +131,22 @@ class Re350kWindows(Dataset):
                 torch.randint(low, high + 1, (len(self),), generator=generator)
                 for low, high in self.lead_bands
             ], dim=-1)
+            if self.random_paired_band:
+                bands = len(self.lead_bands)
+                windows = torch.arange(len(self))
+                selected = torch.randint(bands, (len(self),), generator=generator)
+                base = self._target_leads[windows, selected]
+                at_horizon = base == self.horizon
+                partner = torch.where(at_horizon, base - 1, base + 1)
+                self._target_leads = torch.cat((self._target_leads, partner[:, None]), dim=1)
+
+                partner_slot = torch.full_like(selected, bands)
+                left = torch.where(at_horizon, partner_slot, selected)
+                right = torch.where(at_horizon, selected, partner_slot)
+                self._lead_pair_indices = torch.stack((left, right), dim=1)
+                self._lead_weights = torch.full((len(self), bands + 1), 1.0 / bands, dtype=torch.float32)
+                self._lead_weights[windows, selected] = 0.5 / bands
+                self._lead_weights[:, bands] = 0.5 / bands
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         start = range(len(self))[index]
@@ -127,6 +167,9 @@ class Re350kWindows(Dataset):
             # Preserve the original direct-lead item keys at the native cadence.
             if self._physical is not None and stride != 1:
                 item["target_si"] = torch.from_numpy(self._physical[targets.numpy()])
+            if self.random_paired_band:
+                item["lead_pair_indices"] = self._lead_pair_indices[start]
+                item["lead_weights"] = self._lead_weights[start]
             return item
         frames = slice(start, stop, stride)
         targets = slice(issue_index + stride, stop, stride)
@@ -219,6 +262,7 @@ def _load_prepared(archive: Path) -> tuple[np.ndarray, np.ndarray, torch.Tensor,
 def load_re350k_windows(
     archive: Path, history: int, horizon: int, *,
     lead_bands: tuple[tuple[int, int], ...] | None = None, cadence_stride: int = 1,
+    random_paired_band: bool = False,
 ) -> tuple[Re350kWindows, Re350kWindows, dict[str, Any]]:
     """Use the registered splits, shortening only the horizon of validation windows if needed."""
     _validate_cadence_stride(cadence_stride)
@@ -240,6 +284,7 @@ def load_re350k_windows(
     train = Re350kWindows(
         norm[:train_count], background[:train_count], geometry_tensor,
         train_steps, times_s[:train_count], history, horizon, lead_bands=lead_bands, cadence_stride=cadence_stride,
+        random_paired_band=random_paired_band,
     )
     val = Re350kWindows(
         norm[train_count:], background[train_count:], geometry_tensor,
@@ -345,6 +390,8 @@ def _load_temporal_tail(norm, background, geometry, manifest):
 def load_re350k_temporal_windows(
     archive: Path, history: int = 4, prediction_horizon: int = 100, *,
     sparse_targets: bool = True, cadence_stride: int = 1,
+    lead_bands: tuple[tuple[int, int], ...] | None = None,
+    random_paired_band: bool = False,
 ) -> tuple[Re350kWindows, Re350kWindows, dict[str, Any], dict[str, Any]]:
     """Use steps 1–1000 for training and steps 1001–1251 for testing at up to H8."""
     _validate_cadence_stride(cadence_stride)
@@ -355,6 +402,25 @@ def load_re350k_temporal_windows(
         if cadence_stride != 1:
             message += f" (maximum horizon {max_train_horizon} at history={history}, cadence_stride={cadence_stride})"
         raise ValueError(message)
+    leads = None
+    if sparse_targets and lead_bands is not None:
+        message = "Training lead bands must be contiguous integer ranges within the Re350k training horizon"
+        try:
+            leads = tuple(tuple(band) for band in lead_bands)
+        except TypeError as exc:
+            raise ValueError(message) from exc
+        if not leads or any(
+            len(band) != 2 or any(type(lead) is not int for lead in band)
+            or not 1 <= band[0] <= band[1] <= prediction_horizon
+            for band in leads
+        ) or any(right[0] != left[1] + 1 for left, right in zip(leads, leads[1:])):
+            raise ValueError(message)
+    elif sparse_targets:
+        (short_start, short_end), (long_start, _) = DIRECT_LEAD_BANDS
+        leads = ((short_start, min(short_end, prediction_horizon)),)
+        if prediction_horizon >= long_start:
+            leads += ((long_start, prediction_horizon),)
+
     norm, background, geometry, _, manifest = _load_prepared(archive)
     n_steps = manifest["source_step_count"]
     test_horizon = min(_TEMPORAL_TEST_HORIZON, _max_forecast_horizon(n_steps - split, history, cadence_stride))
@@ -362,16 +428,11 @@ def load_re350k_temporal_windows(
         raise ValueError("Re350k test windows must fit within native steps 1001–1251")
     tail_norm, tail_b, times = _load_temporal_tail(norm, background, geometry.numpy(), manifest)
     head_count = len(_SPLITS["train"])
-    leads = None
-    if sparse_targets:
-        (short_start, short_end), (long_start, _) = DIRECT_LEAD_BANDS
-        leads = ((short_start, min(short_end, prediction_horizon)),)
-        if prediction_horizon >= long_start:
-            leads += ((long_start, prediction_horizon),)
 
     train = Re350kWindows(
         norm[:split], background[:split], geometry, list(range(1, split + 1)),
         times[:split], history, prediction_horizon, lead_bands=leads, cadence_stride=cadence_stride,
+        random_paired_band=random_paired_band,
     )
     test = Re350kWindows(
         _ContiguousFrames(norm[split:head_count], tail_norm),

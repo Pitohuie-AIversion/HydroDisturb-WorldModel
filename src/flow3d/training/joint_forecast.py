@@ -62,14 +62,45 @@ def forecast_losses(prediction, target, future_b, geometry):
     return torch.stack((mse[..., :3].sum(-1), mse[..., 3]), dim=-1)
 
 
+def mean_forecast_losses(errors, lead_weights=None):
+    """Reduce the per-lead field losses to two batch means."""
+    if lead_weights is None:
+        return errors.mean(dim=(0, 1))
+    if lead_weights.shape != errors.shape[:2]:
+        raise ValueError("Expected lead_weights [B,K] for field losses [B,K,2]")
+    return (errors * lead_weights.to(errors).unsqueeze(-1)).sum(dim=1).mean(dim=0)
+
+
+def decoded_physics_terms(physics, terms, prediction, target, pred_norm, target_norm, geometry, batch, condition):
+    lead_steps = lead_dt_ctu = None
+    if "a" in terms:
+        lead_steps = batch.get("lead_steps")
+        if lead_steps is None:
+            lead_steps = torch.arange(1, prediction.size(1) + 1, device=prediction.device)
+            lead_steps = lead_steps.expand(prediction.size(0), -1)
+        lead_dt_ctu = lead_steps.float() * condition["dt_ctu"]
+    return {
+        term: physics(
+            term, geometry=geometry, pred_phys=prediction, target_phys=target,
+            pred_norm=pred_norm, target_norm=target_norm, lead_steps=lead_steps, lead_dt_ctu=lead_dt_ctu,
+            lead_pair_indices=batch.get("lead_pair_indices"), lead_weights=batch.get("lead_weights"),
+        )
+        for term in terms
+    }
+
+
 def step_batch(model, batch, geometry, condition, history, *, device, amp,
-               generator=None, train_matching=False, persistence=False):
+               generator=None, train_matching=False, persistence=False, physics=None, physics_terms=()):
     fields = batch["norm"].to(device, non_blocking=True)
     statistics = batch["b"].to(device, non_blocking=True)
-    geometry = geometry[None].expand(len(fields), -1, -1, -1, -1)
+    geometry = batch.get("geometry", geometry).to(device, non_blocking=True)
+    if geometry.ndim == 4:
+        geometry = geometry[None].expand(len(fields), -1, -1, -1, -1)
     observed, future_b = fields[:, :history], statistics[:, history:]
-    lead_options = {"lead_steps": batch["lead_steps"]} if "lead_steps" in batch else {}
-    prediction, aux_loss = model(
+    lead_options = {key: batch[key] for key in ("lead_steps", "lead_weights") if key in batch}
+    if any(term in ("spectrum", "sdf_spectrum") for term in physics_terms):
+        lead_options["return_norm"] = True
+    prediction, aux_loss, *normalized = model(
         observed, statistics[:, :history], future_b, geometry, [condition] * len(fields),
         batch["origin_s"].tolist(), amp=amp, generator=generator,
         matching_targets=fields[:, history:] if train_matching else None,
@@ -89,7 +120,14 @@ def step_batch(model, batch, geometry, condition, history, *, device, amp,
             if getattr(raw_model, "predict_background", False):
                 baseline_b = statistics[:, history - 1:history].expand_as(future_b)
             baseline = ae.readout(repeated, baseline_b, geometry[:, :1])
-    return forecast_losses(prediction, target, future_b, geometry), aux_loss, prediction, target, baseline
+    result = forecast_losses(prediction, target, future_b, geometry), aux_loss, prediction, target, baseline
+    if not physics_terms:
+        return result
+    decoded = decoded_physics_terms(
+        physics, physics_terms, prediction, target, normalized[0] if normalized else None,
+        fields[:, history:], geometry, batch, condition,
+    )
+    return (*result, decoded)
 
 
 def score_physical_forecast(fields, truth, fluid, shell):
@@ -103,18 +141,27 @@ def score_physical_forecast(fields, truth, fluid, shell):
 
 
 @torch.inference_mode()
-def validate(model, loader, geometry, condition, history, *, device, amp, sample_seed, on_window=None):
+def validate(model, loader, geometry, condition, history, *, device, amp, sample_seed, on_window=None,
+             physics=None, physics_terms=()):
     model.eval()
     fluid = geometry[0].cpu().numpy() > 0.5
     shell = first_fluid_shell_mask(fluid)
     generator = torch.Generator(device=device).manual_seed(sample_seed)
     metrics = []
+    physics_sums = {}
     background_sum, background_windows = 0.0, 0
     for batch in loader:
-        error, aux_loss, prediction, target, baseline = step_batch(
-            model, batch, geometry, condition, history, device=device, amp=amp,
-            generator=generator, persistence=True,
+        terms = physics_terms if batch["norm"].size(1) - history > 1 else tuple(
+            term for term in physics_terms if term != "a"
         )
+        error, aux_loss, prediction, target, baseline, *decoded = step_batch(
+            model, batch, geometry, condition, history, device=device, amp=amp,
+            generator=generator, persistence=True, physics=physics, physics_terms=terms,
+        )
+        if decoded:
+            for term, values in decoded[0].items():
+                loss_sum, windows = physics_sums.get(term, (0.0, 0))
+                physics_sums[term] = loss_sum + float(values["loss"]) * len(error), windows + len(error)
         if aux_loss is not None:
             background_sum += float(aux_loss) * len(error)
             background_windows += len(error)
@@ -134,4 +181,8 @@ def validate(model, loader, geometry, condition, history, *, device, amp, sample
     result = {"val_loss": sum(row["loss"] for row in metrics) / len(metrics), "per_lead": metrics}
     if background_windows:
         result["val_background_loss"] = background_sum / background_windows
+    for term, (loss_sum, windows) in physics_sums.items():
+        loss = loss_sum / windows
+        result[f"physics_{term}_loss"] = loss
+        result[f"physics_{term}_raw_rmse"] = loss ** 0.5
     return result

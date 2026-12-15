@@ -98,14 +98,14 @@ def trajectory(tmp_path):
 @pytest.mark.parametrize("split, start, stop, issue, expected_images", [
     ("train", 1, 199, 99, {
         "stage2/rollout/cross_velocity_H001-H060",
-        "stage2/rollout/xy-comparison-H001-H100",
+        "stage2/rollout/xy-comparison-H001-H060",
     }),
     ("test", 200, 303, 203, {
         "stage2/rollout/test/cross_velocity_H001-H060",
-        "stage2/rollout/test/xy-comparison-H001-H100",
+        "stage2/rollout/test/xy-comparison-H001-H060",
     }),
 ])
-def test_long_rollout_scores_h20_and_h100_under_its_own_split(
+def test_long_rollout_logs_h20_h40_and_h60_under_its_own_split(
     trajectory, split, start, stop, issue, expected_images,
 ):
     manifest, windows = trajectory
@@ -124,8 +124,9 @@ def test_long_rollout_scores_h20_and_h100_under_its_own_split(
     assert model.training
     assert set(writer.figures) == expected_images
     assert set(writer.figures.values()) <= {200}
-    assert {20, 100} <= set(model.dynamics.requested_leads)
-    for lead in (20, 100):
+    assert model.dynamics.requested_leads == list(range(1, 61))
+    assert {tag.split('/')[3] for tag in writer.scalars} == {'H20', 'H40', 'H60'}
+    for lead in (20, 40, 60):
         tag = f"stage2/rollout/{split}/H{lead}/forecast/velocity_rmse_m_s"
         assert writer.scalars[tag] == pytest.approx((200, 1.))
         persistence = f"stage2/rollout/{split}/H{lead}/persistence_same_b/velocity_rmse_m_s"
@@ -146,4 +147,4 @@ def test_short_test_split_writes_h2_figures_and_no_long_metrics(trajectory):
         "stage2/rollout/test/cross_velocity_H001-H002": 200,
         "stage2/rollout/test/xy-comparison-H001-H002": 200,
     }
-    assert not any("/H20/" in tag or "/H100/" in tag for tag in writer.scalars)
+    assert not writer.scalars
