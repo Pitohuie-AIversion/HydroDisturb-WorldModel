@@ -30,6 +30,16 @@ def _require_torch() -> Any:
     return torch
 
 
+def _normalize_frame(frame_si: np.ndarray, stats: np.ndarray, solid_mask: np.ndarray) -> np.ndarray:
+    """Normalize float32 (u,v,w,p) without allocating per-channel volumes."""
+    out = np.empty_like(frame_si)
+    np.subtract(frame_si, stats[:4, None, None, None], out=out)
+    np.divide(out[:3], stats[4], out=out[:3])
+    np.divide(out[3], stats[5], out=out[3])
+    np.copyto(out, 0.0, where=solid_mask)
+    return out
+
+
 @dataclass(frozen=True)
 class Flow3DFrameSample:
     """Individual frame data sample for Stage 1 autoencoding."""
@@ -138,18 +148,12 @@ class Flow3DH5Dataset(Dataset):
                 cond = batch.conditions[0]
                 t_len = f_si.shape[0]
 
-                fluid_mask = geom[0] > 0.5
+                solid_mask = ~(geom[0] > 0.5)
                 for t in range(t_len):
                     prov = batch.provenance[t]
                     frame_si = f_si[t]
                     # Normalized field [4, Z, Y, X]
-                    mu_u, mu_v, mu_w, mu_p = float(b_arr[t, 0]), float(b_arr[t, 1]), float(b_arr[t, 2]), float(b_arr[t, 3])
-                    s_uvw, s_p = float(b_arr[t, 4]), float(b_arr[t, 5])
-                    norm_frame = np.zeros_like(frame_si)
-                    norm_frame[0] = np.where(fluid_mask, (frame_si[0] - mu_u) / s_uvw, 0.0)
-                    norm_frame[1] = np.where(fluid_mask, (frame_si[1] - mu_v) / s_uvw, 0.0)
-                    norm_frame[2] = np.where(fluid_mask, (frame_si[2] - mu_w) / s_uvw, 0.0)
-                    norm_frame[3] = np.where(fluid_mask, (frame_si[3] - mu_p) / s_p, 0.0)
+                    norm_frame = _normalize_frame(frame_si, b_arr[t], solid_mask)
 
                     sample = Flow3DFrameSample(
                         norm_field=norm_frame,
