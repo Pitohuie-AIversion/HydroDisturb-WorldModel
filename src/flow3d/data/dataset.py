@@ -12,7 +12,7 @@ from flow3d.contracts import Flow3DBatch, PhysicsContractError, SampleProvenance
 from flow3d.data.adapters import inspect_world_model_dataset_manifest, load_world_model_h5_trajectory
 from flow3d.data.normalization import Flow3DNormalizer, Flow3DNormStats
 from flow3d.data.splits import SplitAssignment, temporal_block_split_with_purge, group_split_by_provenance
-from flow3d.data.stage1_sources import PROJECT_DATASET, resolve_stage1_files
+from flow3d.data.stage1_sources import PROJECT_DATASET, _file_stamp, resolve_stage1_files
 from stage1.io.manifest import sha256_file
 
 try:
@@ -28,6 +28,16 @@ def _require_torch() -> Any:
     if torch is None:
         raise ImportError("PyTorch is required for Flow3DH5Dataset and Stage 1 training")
     return torch
+
+
+def _normalize_frame(frame_si: np.ndarray, stats: np.ndarray, solid_mask: np.ndarray) -> np.ndarray:
+    """Normalize float32 (u,v,w,p) without allocating per-channel volumes."""
+    out = np.empty_like(frame_si)
+    np.subtract(frame_si, stats[:4, None, None, None], out=out)
+    np.divide(out[:3], stats[4], out=out[:3])
+    np.divide(out[3], stats[5], out=out[3])
+    np.copyto(out, 0.0, where=solid_mask)
+    return out
 
 
 @dataclass(frozen=True)
@@ -55,6 +65,12 @@ class Flow3DFrameSample:
 _TRAJECTORY_CACHE: dict[str, tuple[Flow3DBatch, dict[str, Any]]] = {}
 
 
+def _admission_hashes(directory: Path) -> dict[str, str]:
+    """The same HDF5 payload can be admitted or quarantined by different metadata."""
+    names = ("manifest.json", "multi_re_tier1_certification_summary.json", "extraction_and_rampool_assessment.json")
+    return {name: sha256_file(directory / name) for name in names if (directory / name).is_file()}
+
+
 class Flow3DH5Dataset(Dataset):
     """Certified multi-Re HDF5 dataset for FlowWorld-3D Stage 1 training & evaluation.
 
@@ -80,6 +96,7 @@ class Flow3DH5Dataset(Dataset):
         _shared_samples: list[Flow3DFrameSample] | None = None,
         _shared_provenances: list[SampleProvenance] | None = None,
         trajectory_cache: dict[str, tuple[Flow3DBatch, dict[str, Any]]] | None = None,
+        _shared_source_hashes: dict[str, str] | None = None,
     ) -> None:
         _require_torch()
         self.dataset_dir = Path(dataset_dir)
@@ -95,16 +112,23 @@ class Flow3DH5Dataset(Dataset):
             raise ValueError(f"unknown Stage 1 split_strategy: {split_strategy}")
         self.as_torch_tensors = bool(as_torch_tensors)
         self.preload_in_memory = bool(preload_in_memory)
+        self._source_hashes = _shared_source_hashes if _shared_source_hashes is not None else {}
 
         if _shared_samples is not None and _shared_provenances is not None:
             self._samples = _shared_samples
             self._provenances = _shared_provenances
             self.file_names = list(eligible_files) if eligible_files is not None else []
         else:
+            admission = _admission_hashes(self.dataset_dir)
+            self._source_hashes.update(admission)
+            verified_stamps: dict[str, tuple[int, ...]] = {}
             # Stage 2 exports explicitly request an entire registered trajectory (split="all").
             # Every Stage 1 partition and unspecified inventory must honor Stage 1 roles.
             if self.split != "all" or eligible_files is None:
-                eligible_files = resolve_stage1_files(self.dataset_dir, eligible_files)
+                eligible_files = resolve_stage1_files(
+                    self.dataset_dir, eligible_files, verified_hashes=self._source_hashes,
+                    verified_stamps=verified_stamps,
+                )
             # 1. Discover eligible files
             if eligible_files is not None:
                 self.file_names = [Path(f).name for f in eligible_files]
@@ -122,13 +146,33 @@ class Flow3DH5Dataset(Dataset):
             for traj_idx, fn in enumerate(sorted(self.file_names)):
                 file_path = self.dataset_dir / fn
                 cache_key = str(file_path.resolve())
-                if cache_key not in cache:
-                    cache[cache_key] = load_world_model_h5_trajectory(
+                stamp = _file_stamp(file_path)
+                # Other trajectories may take time to verify before this one is opened.
+                if fn in verified_stamps and stamp != verified_stamps[fn]:
+                    raise PhysicsContractError(f"{fn}: Stage 1 source changed after registration check")
+                # Reuse the registered digest where available. For independent
+                # sources even unchanged sizes and timestamps can hide new bytes.
+                digest = self._source_hashes.get(fn)
+                cached = cache.get(cache_key)
+                if cached is not None and cached[1].get("_admission") == (fn, admission):
+                    digest = digest or sha256_file(file_path)
+                    if cached[1].get("_source_sha256") != digest:
+                        cached = None
+                else:
+                    cached = None
+                if cached is None:
+                    batch, details = load_world_model_h5_trajectory(
                         file_path,
                         normalize=True,
                         check_rank_degeneracy=True,
                     )
-                batch, details = cache[cache_key]
+                    digest = digest or sha256_file(file_path)
+                    if stamp != _file_stamp(file_path) or admission != _admission_hashes(self.dataset_dir):
+                        raise PhysicsContractError(f"Stage 1 source or admission metadata changed during load: {fn}")
+                    cached = (batch, dict(details, _source_sha256=digest, _admission=(fn, admission)))
+                    cache[cache_key] = cached
+                self._source_hashes[fn] = digest
+                batch, details = cached
                 # batch.field is [1, T, 4, Z, Y, X], batch.geometry is [1, 2, Z, Y, X]
                 f_si = np.asarray(batch.field[0], dtype=np.float32)      # [T, 4, Z, Y, X]
                 geom = np.asarray(batch.geometry[0], dtype=np.float32)   # [2, Z, Y, X]
@@ -138,24 +182,20 @@ class Flow3DH5Dataset(Dataset):
                 cond = batch.conditions[0]
                 t_len = f_si.shape[0]
 
-                fluid_mask = geom[0] > 0.5
+                solid_mask = ~(geom[0] > 0.5)
                 for t in range(t_len):
                     prov = batch.provenance[t]
                     frame_si = f_si[t]
-                    # Normalized field [4, Z, Y, X]
-                    mu_u, mu_v, mu_w, mu_p = float(b_arr[t, 0]), float(b_arr[t, 1]), float(b_arr[t, 2]), float(b_arr[t, 3])
-                    s_uvw, s_p = float(b_arr[t, 4]), float(b_arr[t, 5])
-                    norm_frame = np.zeros_like(frame_si)
-                    norm_frame[0] = np.where(fluid_mask, (frame_si[0] - mu_u) / s_uvw, 0.0)
-                    norm_frame[1] = np.where(fluid_mask, (frame_si[1] - mu_v) / s_uvw, 0.0)
-                    norm_frame[2] = np.where(fluid_mask, (frame_si[2] - mu_w) / s_uvw, 0.0)
-                    norm_frame[3] = np.where(fluid_mask, (frame_si[3] - mu_p) / s_p, 0.0)
+                    # Cached stats belong to the default normalizer. Explicit
+                    # scale floors must not change another dataset's cached b.
+                    stats = b_arr[t] if normalizer is None else normalizer.fit_frame(frame_si, geom[0]).as_array()
+                    norm_frame = _normalize_frame(frame_si, stats, solid_mask)
 
                     sample = Flow3DFrameSample(
                         norm_field=norm_frame,
                         phys_field=frame_si,
                         geometry=geom,
-                        b=b_arr[t],
+                        b=stats,
                         spacing_m=sp_m,
                         spacing_star=sp_star,
                         case_id=prov.case_id,
@@ -222,6 +262,7 @@ class Flow3DH5Dataset(Dataset):
             as_torch_tensors=as_torch_tensors,
             _shared_samples=train_ds._samples,
             _shared_provenances=train_ds._provenances,
+            _shared_source_hashes=train_ds._source_hashes,
         )
         test_ds = cls(
             dataset_dir=dataset_dir,
@@ -236,6 +277,7 @@ class Flow3DH5Dataset(Dataset):
             as_torch_tensors=as_torch_tensors,
             _shared_samples=train_ds._samples,
             _shared_provenances=train_ds._provenances,
+            _shared_source_hashes=train_ds._source_hashes,
         )
         return train_ds, val_ds, test_ds
 
@@ -362,7 +404,11 @@ def stage1_split_identity(
             seen.add(key)
             frames.append([key[0], sample.case_id, key[1]])
         splits[name] = frames
-    return {"files": {name: sha256_file(train_ds.dataset_dir / name) for name in files}, "splits": splits}
+    file_hashes = {name: sha256_file(train_ds.dataset_dir / name) for name in files}
+    current = {**_admission_hashes(train_ds.dataset_dir), **file_hashes}
+    if any(ds._source_hashes != current for ds in (train_ds, val_ds, test_ds)):
+        raise PhysicsContractError("Stage 1 source files or admission metadata changed after loading")
+    return {"files": file_hashes, "splits": splits}
 
 
 def collate_flow3d_stage1(

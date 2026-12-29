@@ -152,6 +152,101 @@ def trajectory(tmp_path):
     return path, fields
 
 
+@pytest.mark.parametrize("private_cache", [False, True])
+def test_stage1_cached_frames_track_source_bytes(trajectory, private_cache):
+    import os
+    import h5py
+
+    pytest.importorskip("torch")
+    from flow3d.data.dataset import Flow3DH5Dataset, stage1_split_identity
+
+    path, _ = trajectory
+    options = dict(dataset_dir=path.parent, eligible_files=[path.name], purge_gap_frames=1,
+                   as_torch_tensors=False, trajectory_cache={} if private_cache else None)
+    first = Flow3DH5Dataset.create_splits(**options)
+    before = stage1_split_identity(*first)
+    original = first[0][0]["phys_field"].copy()
+    stamp = path.stat()
+    with h5py.File(path, "r+") as f:
+        f["flow_fields"][0, 0, 0, 0, 1] += 3
+    # A mirror may preserve both modification time and file size on replacement.
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    with pytest.raises(PhysicsContractError, match="changed"):
+        stage1_split_identity(*first)
+    current = Flow3DH5Dataset.create_splits(**options)
+    assert stage1_split_identity(*current)["files"] != before["files"]
+    np.testing.assert_array_equal(first[0][0]["phys_field"], original)
+    assert current[0][0]["phys_field"][0, 0, 0, 1] == pytest.approx(original[0, 0, 0, 1] + 6)
+    assert not np.array_equal(current[0][0]["norm_field"], first[0][0]["norm_field"])
+    for part in (1, 2):
+        np.testing.assert_array_equal(current[part][0]["norm_field"], first[part][0]["norm_field"])
+        np.testing.assert_array_equal(current[part][0]["b"], first[part][0]["b"])
+
+
+@pytest.mark.parametrize("sidecar", [
+    "manifest.json", "multi_re_tier1_certification_summary.json", "extraction_and_rampool_assessment.json",
+])
+def test_stage1_cache_cannot_bypass_withdrawn_admission(trajectory, sidecar):
+    pytest.importorskip("torch")
+    from flow3d.data.dataset import Flow3DH5Dataset, stage1_split_identity
+
+    path, _ = trajectory
+    options = dict(dataset_dir=path.parent, eligible_files=[path.name])
+    splits = Flow3DH5Dataset.create_splits(**options)
+    file = path.parent / sidecar
+    info = json.loads(file.read_text())
+    if sidecar == "manifest.json":
+        info["trajectories"][0]["ground_truth_verified"] = False
+    else:
+        info.clear()
+    _write_json(file, info)
+    with pytest.raises(PhysicsContractError, match="changed"):
+        stage1_split_identity(*splits)
+    with pytest.raises(PhysicsContractError):
+        Flow3DH5Dataset.create_splits(**options)
+
+
+def test_stage1_custom_normalizer_is_per_frame_and_preserves_cached_stats(trajectory, monkeypatch):
+    pytest.importorskip("torch")
+    from flow3d.data import dataset
+    from flow3d.data.normalization import Flow3DNormalizer
+
+    path, _ = trajectory
+    options = dict(dataset_dir=path.parent, eligible_files=[path.name], as_torch_tensors=False)
+    defaults = dataset.Flow3DH5Dataset.create_splits(**options)
+    before = defaults[0][0]["b"].copy()
+    monkeypatch.setattr(dataset, "load_world_model_h5_trajectory", lambda *a, **kw: pytest.fail("cache miss"))
+    normalizer = Flow3DNormalizer(scale_floor_uvw=20, scale_floor_p=500)
+    for part in dataset.Flow3DH5Dataset.create_splits(**options, normalizer=normalizer):
+        for item in part:
+            normalized, stats = normalizer.normalize_frame(item["phys_field"], item["geometry"][0])
+            np.testing.assert_array_equal(item["b"], stats.as_array())
+            np.testing.assert_array_equal(item["norm_field"], normalized)
+    np.testing.assert_array_equal(defaults[0][0]["b"], before)
+    again = dataset.Flow3DH5Dataset.create_splits(**options)
+    np.testing.assert_array_equal(again[0][0]["b"], before)
+
+
+def test_stage1_rejects_change_during_read_before_caching(trajectory, monkeypatch):
+    pytest.importorskip("torch")
+    from flow3d.data import dataset
+
+    path, _ = trajectory
+    load = dataset.load_world_model_h5_trajectory
+    cache = {}
+
+    def racing_load(*args, **kwargs):
+        batch = load(*args, **kwargs)
+        with path.open("ab") as f:
+            f.write(b"new revision")
+        return batch
+
+    monkeypatch.setattr(dataset, "load_world_model_h5_trajectory", racing_load)
+    with pytest.raises(PhysicsContractError, match="changed"):
+        dataset.Flow3DH5Dataset.create_splits(path.parent, eligible_files=[path.name], trajectory_cache=cache)
+    assert not cache
+
+
 def test_geometry_physical_time_lineage_and_si(trajectory):
     path, raw = trajectory
     report = inspect_world_model_dataset_manifest(path.parent)

@@ -54,6 +54,40 @@ def test_default_and_explicit_subset(inventory):
     assert stage1_sources.resolve_stage1_files(directory, training[1:]) == training[1:]
 
 
+@pytest.mark.parametrize("when", ["during_hash", "after_resolution"])
+def test_registered_replacement_rejected_before_loading(inventory, monkeypatch, when):
+    pytest.importorskip("torch")
+    directory, _, training = inventory
+    source = directory / training[0]
+    replacement = directory / "pending.h5"
+    replacement.write_bytes(b"updated")
+    digest = stage1_sources.sha256_file
+    resolve = dataset.resolve_stage1_files
+    hashed = []
+
+    def checked_hash(path):
+        hashed.append(path.name)
+        value = digest(path)
+        if when == "during_hash" and path == source:
+            replacement.replace(source)
+        return value
+
+    def checked_resolve(*args, **kwargs):
+        names = resolve(*args, **kwargs)
+        if when == "after_resolution":
+            replacement.replace(source)
+        return names
+
+    monkeypatch.setattr(stage1_sources, "sha256_file", checked_hash)
+    monkeypatch.setattr(dataset, "resolve_stage1_files", checked_resolve)
+    monkeypatch.setattr(dataset, "load_world_model_h5_trajectory", lambda *a, **kw: pytest.fail("read new payload"))
+    cache = {}
+    with pytest.raises(PhysicsContractError, match="changed"):
+        dataset.Flow3DH5Dataset.create_splits(directory, trajectory_cache=cache)
+    assert not cache
+    assert hashed == (training[:1] if when == "during_hash" else training)
+
+
 @pytest.mark.parametrize("role", ["development", "blind"])
 def test_renamed_protected_trajectory_rejected_before_read(inventory, monkeypatch, role):
     directory, rows, _ = inventory
