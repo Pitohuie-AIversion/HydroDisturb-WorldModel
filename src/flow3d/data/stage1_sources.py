@@ -22,9 +22,18 @@ PROJECT_DATASET = default_project_dataset()
 PROJECT_SOURCES = Path(__file__).with_name("stage1_sources.json")
 
 
+def _file_stamp(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None  # Leave missing-file diagnostics to the trajectory loader.
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def resolve_stage1_files(
     dataset_dir: str | Path, requested: Sequence[str] | None = None, *,
     verified_hashes: dict[str, str] | None = None,
+    verified_stamps: dict[str, tuple[int, ...]] | None = None,
 ) -> list[str] | None:
     """Project copies use the same registered ancestors and bytes. Independent datasets use their own inventory."""
     directory = Path(dataset_dir).resolve()
@@ -68,12 +77,19 @@ def resolve_stage1_files(
             source = directory / name
             if source.is_file():
                 protected_files.append(source)
+    stamps = {}
     for name in selected:
         source = directory / name
+        stamp = _file_stamp(source)
         if any(source.samefile(heldout) for heldout in protected_files):
             raise PhysicsContractError(f"{name}: Stage 1 source links to a protected trajectory")
         if sha256_file(source) != allowed[name]["sha256"]:
             raise PhysicsContractError(f"{name}: trajectory bytes differ from Stage 1 registration")
+        if stamp is None or stamp != _file_stamp(source):
+            raise PhysicsContractError(f"{name}: Stage 1 source changed during registration check")
+        stamps[name] = stamp
     if verified_hashes is not None:
         verified_hashes.update({name: allowed[name]["sha256"] for name in selected})
+    if verified_stamps is not None:
+        verified_stamps.update(stamps)
     return selected

@@ -12,7 +12,7 @@ from flow3d.contracts import Flow3DBatch, PhysicsContractError, SampleProvenance
 from flow3d.data.adapters import inspect_world_model_dataset_manifest, load_world_model_h5_trajectory
 from flow3d.data.normalization import Flow3DNormalizer, Flow3DNormStats
 from flow3d.data.splits import SplitAssignment, temporal_block_split_with_purge, group_split_by_provenance
-from flow3d.data.stage1_sources import PROJECT_DATASET, resolve_stage1_files
+from flow3d.data.stage1_sources import PROJECT_DATASET, _file_stamp, resolve_stage1_files
 from stage1.io.manifest import sha256_file
 
 try:
@@ -71,14 +71,6 @@ def _admission_hashes(directory: Path) -> dict[str, str]:
     return {name: sha256_file(directory / name) for name in names if (directory / name).is_file()}
 
 
-def _file_stamp(path: Path) -> tuple[int, ...] | None:
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None  # Leave missing-file diagnostics to the trajectory loader.
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
 class Flow3DH5Dataset(Dataset):
     """Certified multi-Re HDF5 dataset for FlowWorld-3D Stage 1 training & evaluation.
 
@@ -129,11 +121,13 @@ class Flow3DH5Dataset(Dataset):
         else:
             admission = _admission_hashes(self.dataset_dir)
             self._source_hashes.update(admission)
+            verified_stamps: dict[str, tuple[int, ...]] = {}
             # Stage 2 exports explicitly request an entire registered trajectory (split="all").
             # Every Stage 1 partition and unspecified inventory must honor Stage 1 roles.
             if self.split != "all" or eligible_files is None:
                 eligible_files = resolve_stage1_files(
                     self.dataset_dir, eligible_files, verified_hashes=self._source_hashes,
+                    verified_stamps=verified_stamps,
                 )
             # 1. Discover eligible files
             if eligible_files is not None:
@@ -153,6 +147,9 @@ class Flow3DH5Dataset(Dataset):
                 file_path = self.dataset_dir / fn
                 cache_key = str(file_path.resolve())
                 stamp = _file_stamp(file_path)
+                # Other trajectories may take time to verify before this one is opened.
+                if fn in verified_stamps and stamp != verified_stamps[fn]:
+                    raise PhysicsContractError(f"{fn}: Stage 1 source changed after registration check")
                 # Reuse the registered digest where available. For independent
                 # sources even unchanged sizes and timestamps can hide new bytes.
                 digest = self._source_hashes.get(fn)
