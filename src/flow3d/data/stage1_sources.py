@@ -22,7 +22,10 @@ PROJECT_DATASET = default_project_dataset()
 PROJECT_SOURCES = Path(__file__).with_name("stage1_sources.json")
 
 
-def resolve_stage1_files(dataset_dir: str | Path, requested: Sequence[str] | None = None) -> list[str] | None:
+def resolve_stage1_files(
+    dataset_dir: str | Path, requested: Sequence[str] | None = None, *,
+    verified_hashes: dict[str, str] | None = None,
+) -> list[str] | None:
     """Project copies use the same registered ancestors and bytes. Independent datasets use their own inventory."""
     directory = Path(dataset_dir).resolve()
     registration = json.loads(PROJECT_SOURCES.read_text(encoding="utf-8"))
@@ -71,4 +74,6 @@ def resolve_stage1_files(dataset_dir: str | Path, requested: Sequence[str] | Non
             raise PhysicsContractError(f"{name}: Stage 1 source links to a protected trajectory")
         if sha256_file(source) != allowed[name]["sha256"]:
             raise PhysicsContractError(f"{name}: trajectory bytes differ from Stage 1 registration")
+    if verified_hashes is not None:
+        verified_hashes.update({name: allowed[name]["sha256"] for name in selected})
     return selected
